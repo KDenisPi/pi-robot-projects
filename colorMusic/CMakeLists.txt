@@ -51,7 +51,15 @@ message( STATUS "REAL_HARDWARE: ${REAL_HARDWARE}")
 find_library(PIUTILS_LIB pi-utils PATH ${PI_ROBOT_HOME_BUILD})
 find_library(PILIBRARY_LIB pi-library PATH ${PI_ROBOT_HOME_BUILD})
 
-set(EXTRA_LIBS ${EXTRA_LIBS} ${PIUTILS_LIB} ${PILIBRARY_LIB} fftw3 pthread dl curl crypt)
+#FFTW3 built from source in the project folder (override with -DFFTW_HOME=...)
+set(FFTW_HOME ${PROJECT_SOURCE_DIR}/fftw-3.3.11 CACHE PATH "FFTW3 source/build folder")
+find_library(FFTW3_LIB NAMES libfftw3.a fftw3 PATHS ${FFTW_HOME}/.libs NO_DEFAULT_PATH)
+IF(NOT FFTW3_LIB)
+    message(FATAL_ERROR "FFTW3 library not found in ${FFTW_HOME}/.libs (run ./configure && make there)")
+ENDIF()
+message(STATUS "FFTW3_LIB: ${FFTW3_LIB}")
+
+set(EXTRA_LIBS ${EXTRA_LIBS} ${PIUTILS_LIB} ${PILIBRARY_LIB} ${FFTW3_LIB} pthread dl curl crypt)
 
 message( STATUS "CMAKE_SYSTEM_PROCESSOR: ${CMAKE_SYSTEM_PROCESSOR}")
 IF(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
@@ -72,6 +80,7 @@ include_directories(BEFORE
     ${PI_ROBOT_HOME}
     ${PI_ROBOT_HOME}/pi-utils
     ${PI_ROBOT_HOME}/pi-library
+    ${FFTW_HOME}/api
 )
 
 aux_source_directory(${PROJECT_SOURCE_DIR} CMUSIC_SOURCES)
