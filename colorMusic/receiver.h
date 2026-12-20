@@ -16,6 +16,7 @@
 #include <sys/select.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <cerrno>
 #include <sys/time.h>
 
 #include <math.h>
@@ -132,19 +133,32 @@ public:
 
             tp_start = std::chrono::system_clock::now();
             for(int i=0; i < FftProc::chunk_size(); i++){
-                size_t read_bytes = read(p->fd(), buff.ch, sizeof(buff.fl));
-                if(read_bytes==0){ //EOF
-                    logger::log(logger::LLOG::ERROR, "recv", std::string(__func__) + " Unexpected EOF");
-                    success = false;
-                    break;
+                //read the whole float value, short reads are possible on pipes
+                size_t total = 0;
+                while(total < sizeof(buff.fl)){
+                    const ssize_t read_bytes = read(p->fd(), buff.ch + total, sizeof(buff.fl) - total);
+                    if(read_bytes==0){ //EOF
+                        logger::log(logger::LLOG::ERROR, "recv", std::string(__func__) + " Unexpected EOF");
+                        success = false;
+                        break;
+                    }
+                    else if(read_bytes<0){
+                        if(errno == EINTR){
+                            if(p->is_stop_signal()){
+                                success = false;
+                                break;
+                            }
+                            continue;
+                        }
+                        logger::log(logger::LLOG::ERROR, "recv", std::string(__func__) + " File read error Error: " + std::to_string(errno));
+                        success = false;
+                        break;
+                    }
+                    total += static_cast<size_t>(read_bytes);
                 }
-                else if(read_bytes<0){
-                    logger::log(logger::LLOG::ERROR, "recv", std::string(__func__) + " File read error Error: " + std::to_string(errno));
-                    success = false;
+
+                if(!success){
                     break;
-                }
-                else if(read_bytes<sizeof(buff.fl)){
-                    logger::log(logger::LLOG::INFO, "recv", std::string(__func__) + " File read less than should: " + std::to_string(read_bytes));
                 }
 
                 rdata[i] = buff.fl;

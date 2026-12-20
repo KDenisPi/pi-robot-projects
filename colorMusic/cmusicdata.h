@@ -55,7 +55,7 @@ public:
         return buff[index];
     }
 
-    std::atomic<int> idx;
+    std::atomic<int> idx{0};
 
 private:
     RawData buff[2];

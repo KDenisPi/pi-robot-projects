@@ -49,7 +49,9 @@ public:
     ConsumerSettings& operator=(const ConsumerSettings& oth){
         this->pal_index = oth.pal_index;
         this->sft_items = oth.sft_items;
-        this->skip_loops = this->skip_loops;
+        this->skip_loops = oth.skip_loops;
+        this->ln_pfile = oth.ln_pfile;
+        this->rdir = oth.rdir;
         return *this;
     }
 

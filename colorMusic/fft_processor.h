@@ -131,14 +131,16 @@ public:
 
         //std::cout << " Power correction:  " << power_correction() << "\t Min: " << val_min << "\t Max: " << val_max << std::endl;
 
-        const int i_idx = j/chunks_to_mitv;
-        if(i_idx <= d_size_out){
+        //store the last partial interval (bins after the last full interval), if any
+        const int last_j = j - 1;
+        const int tail_idx = last_j/chunks_to_mitv;
+        if((last_j%chunks_to_mitv)!=0 && tail_idx < d_size_out){
             if(res>0){
-                data_out[i_idx-1] =  std::make_tuple((uint32_t)round(res), j*freq_per_coefficient(), 0);
+                data_out[tail_idx] = std::make_tuple((uint32_t)round(res), (uint32_t)(last_j*freq_per_coefficient()), (uint32_t)0);
                 not_empty_counter++;
             }
             else
-                data_out[i_idx-1] = std::make_tuple(0, j*freq_per_coefficient(), 0);
+                data_out[tail_idx] = std::make_tuple((uint32_t)0, (uint32_t)(last_j*freq_per_coefficient()), (uint32_t)0);
         }
 
         fftw_destroy_plan(my_plan);

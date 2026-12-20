@@ -28,7 +28,7 @@ using namespace std;
  */
 void sigHandlerCtrlc(int sign){
 
-    if(sign == SIGTERM || sign == SIGQUIT){
+    if(sign == SIGTERM || sign == SIGQUIT || sign == SIGINT){
         std::cout << "Signal detected " << sign << std::endl;
 
         if(cmusic::cmusic)
@@ -44,7 +44,7 @@ int  get_int_value(const char* prm_val, const int val_min, const int val_max, co
 
         return val_def;
     }
-    catch(const std::invalid_argument& ia){
+    catch(const std::logic_error& ia){ //std::invalid_argument or std::out_of_range
         std::clog << " Invalid value for parameter: " << std::string(prm_val) << std::endl;
         _exit(EXIT_FAILURE);
     }
