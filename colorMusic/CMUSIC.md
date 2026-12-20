@@ -1,0 +1,144 @@
+# cmusic — Color Music daemon
+
+`cmusicd` is a "color music" light controller for the Raspberry Pi. It reads a live
+audio stream, splits it into frequency bands with an FFT, maps every band to a color
+by frequency and loudness, and drives a strip of WS2801 RGB LEDs over SPI.
+On a development PC (no LED hardware) the same pipeline writes the colors into
+HTML tables, so the output can be inspected in a browser.
+
+## Functionality
+
+- **Audio input** — mono, 32‑bit float little‑endian samples at 44100 Hz, read from
+  `stdin` (normally piped from `arecord`) or from a raw file (`--file`).
+- **Spectrum analysis** — every 40 ms chunk (1764 samples) is transformed with FFTW
+  (`fftw_plan_dft_r2c_1d`). Power of each coefficient is computed in dB
+  (`10·log10(re² + im²)`) and the maximum of 4 neighbouring coefficients
+  (25 Hz each) forms one 100 Hz measurement interval → 220 intervals for 0–22 kHz.
+- **Color mapping** — each interval is assigned to one of 14 frequency bands
+  (`col_intervals` in `colors.h`: ≤200 Hz, ≤300 Hz … ≤9 kHz, ≤22 kHz). Each band has
+  two colors: a dimmer one for power below half of the average level and a brighter one
+  above it. Silent intervals are black.
+- **Outputs (consumers)**
+  - **WS2801 LED strip** (63 LEDs, SPI at 2 MHz, real hardware only). The 220
+    intervals are reduced to 63 values (loudest value per group, weak values dropped).
+  - **HTML debug output** — two tables, one with all 220 intervals and one with the
+    63 LED values, written to `colormusic_<items>_<part>.html` (200 rows per file,
+    up to 10 rotating files).
+- **Effects** — frame skipping (`--loop_skip`) to slow down LED changes, two LED
+  palettes (`--palidx`), and a rotating shift of the LED picture (`--shift`).
+
+## Usage
+
+```
+cmusicd [--file input_file.raw] [--loop_skip n] [--html] [--palidx n] [--shift n] [--help]
+```
+
+| Option | Range | Default | Meaning |
+|---|---|---|---|
+| `--file` | path | stdin | Read raw float samples from a file instead of stdin (played back in real time) |
+| `--loop_skip` | 0–6 | 3 | Number of frames skipped between two outputs |
+| `--html` | — | off | Also write HTML output on real hardware (always on for PC builds) |
+| `--palidx` | 0–1 | 0 | LED palette: 0 — full color, 1 — pure R/G/B |
+| `--shift` | 1–6 | 0 | Rotate the LED picture by n positions more on every frame |
+
+Live input from the microphone/line‑in (`run_record.sh`):
+
+```
+arecord --file-type raw --channels=1 --rate=44100 --format=FLOAT_LE -D pulse --buffer-size=50 | ./build/cmusicd
+```
+
+Signals `SIGINT` (Ctrl‑C), `SIGTERM` and `SIGQUIT` stop the daemon cleanly.
+The log is written to `/var/log/pi-robot/cmusic_log_<date>`; the folder must exist and
+be writable.
+
+## Architecture
+
+```
+            stdin / file
+                 │  float samples, 44.1 kHz
+                 ▼
+        ┌──────────────────┐   publish()   ┌──────────────┐  acquire()  ┌──────────────────────┐
+        │ Receiver thread  │ ────────────► │  CMusicData  │ ──────────► │    Sender thread     │
+        │ reads 1764-sample│               │ triple buffer│             │ FftProc: FFT → 220   │
+        │ chunks (40 ms)   │               │ (mutex + cv) │             │ intervals (power,    │
+        └──────────────────┘               └──────────────┘             │ frequency)           │
+                                                                        └──────────┬───────────┘
+                                                      Consumer::process() (non-blocking,
+                                                      frame dropped if consumer is busy)
+                                    ┌───────────────────────────┼───────────────────────────┐
+                                    ▼                           ▼                           ▼
+                           ┌────────────────┐          ┌────────────────┐          ┌────────────────┐
+                           │ CmrWS2801      │          │ CmrHtml (220)  │          │ CmrHtml (63)   │
+                           │ thread → SPI → │          │ thread → HTML  │          │ thread → HTML  │
+                           │ 63 LEDs        │          │ file           │          │ file           │
+                           └────────────────┘          └────────────────┘          └────────────────┘
+```
+
+### Threads and data flow
+
+1. **Receiver** (`receiver.h`) waits for input on stdin (or opens the file), reads
+   exactly 1764 floats per chunk into the write buffer, and publishes it. When reading
+   from a file it sleeps to emulate real‑time pacing.
+2. **CMusicData** (`cmusicdata.h`) is a triple buffer: the Receiver owns the write
+   buffer, the Sender owns the read buffer, the third holds the newest chunk. Buffers are
+   swapped under a mutex, so neither side ever touches a buffer in use by the other. If the
+   Sender falls behind, older chunks are dropped and the newest is processed.
+3. **Sender** (`sender.h`) waits for a new chunk, runs `FftProc::process()`, then hands the
+   result to every consumer.
+4. **Consumers** (`consumer.h` and subclasses) each run their own thread. `process()`
+   is called from the Sender thread: it skips frames per `--loop_skip`, reduces the data to
+   the consumer's item count, assigns colors, sets the `_busy` flag under the lock and
+   wakes the consumer thread, which performs the slow output (SPI write or file write).
+   While a consumer is busy, new frames for it are ignored, so a slow output never blocks
+   the analysis.
+
+### Source files
+
+| File | Content |
+|---|---|
+| `main.cpp` | Command line parsing, logger setup, signal handlers, start/stop |
+| `colormusic.h` | `ColorMusic` — creates shared data, Receiver, Sender and the consumers |
+| `receiver.h` | `Receiver` — reads raw samples from stdin or file |
+| `cmusicdata.h` | `CMusicData` — triple buffer between Receiver and Sender |
+| `sender.h` | `Sender` — runs the FFT and dispatches results to consumers |
+| `fft_processor.h` | `FftProc` — FFTW wrapper and stream constants (rate, chunk size, intervals) |
+| `consumer.h` | `ConsumerSettings` and `Consumer` base class: frame skipping, data reduction, color mapping, shift |
+| `consumer_ws2801.h` | `CmrWS2801` — WS2801 LED strip output over SPI (GPIO 18/19 as CE1/CE0) |
+| `consumer_html.h` | `CmrHtml` — HTML table output for debugging |
+| `colors.h` | Frequency bands and color palettes (HTML, LED, LED R/G/B only) |
+| `colormusic_hw.h` | GPIO provider type alias |
+| `version.h.in` | Version and `is_real_hardware()` flag, generated by CMake |
+| `tests/stream-info` | `srm_info` — prints the stream parameters |
+| `tests/test-palette` | `test_pal` — renders the HTML palette to `test_palette.html` |
+| `test/*.raw, *.wav` | Sine test signals (50 Hz – 19.9 kHz, 1 s) |
+| `gen_sign.sh` | Generates a sine test signal with `signalgen` |
+| `run_record.sh` | Live capture with `arecord` piped into `cmusicd` |
+
+### Key constants (`fft_processor.h`)
+
+| Constant | Value |
+|---|---|
+| Sample rate | 44100 Hz |
+| Chunk interval | 40 ms (25 frames/s) |
+| Chunk size | 1764 samples |
+| Frequency per FFT coefficient | 25 Hz |
+| Measurement interval | 100 Hz (4 coefficients) |
+| Number of intervals | 220 (0–22 kHz) |
+
+## Build
+
+Dependencies:
+
+- [pi-robot](../../pi-robot) built in `../../pi-robot/build` — `libpi-utils` (threads,
+  logger) and `libpi-library` (GPIO, SPI).
+- FFTW 3 (double precision). By default CMake uses the source build in
+  `fftw-3.3.11/` (`./configure && make` there); override with `-DFFTW_HOME=<path>`.
+- `fmt` (x86_64 only), `curl`, `crypt`, `pthread`, `dl`.
+
+```
+cmake -Bbuild -H.
+make -Cbuild
+```
+
+The build is treated as real hardware (`REAL_HARDWARE=1`, WS2801 output) when the
+user is `pi` or `-DREAL_HARDWARE=1` is given; otherwise the HTML consumers are used.
