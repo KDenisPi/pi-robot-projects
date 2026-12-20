@@ -131,8 +131,11 @@ Dependencies:
 
 - [pi-robot](../../pi-robot) built in `../../pi-robot/build` — `libpi-utils` (threads,
   logger) and `libpi-library` (GPIO, SPI).
-- FFTW 3 (double precision). By default CMake uses the source build in
-  `fftw-3.3.11/` (`./configure && make` there); override with `-DFFTW_HOME=<path>`.
+- FFTW 3 (double precision). CMake first looks in `FFTW_HOME` (default `fftw-3.3.11/`;
+  either a source build tree after `./configure && make`, or an install prefix with
+  `include/` and `lib/`), then in the system folders (`libfftw3-dev`, `/usr/local`).
+  A candidate is used only if a test program links against it, so a library built for
+  another architecture is skipped. Override with `-DFFTW_HOME=<path>`.
 - `fmt` (x86_64 only), `curl`, `crypt`, `pthread`, `dl`.
 
 ```

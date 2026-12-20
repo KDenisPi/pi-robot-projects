@@ -51,12 +51,64 @@ message( STATUS "REAL_HARDWARE: ${REAL_HARDWARE}")
 find_library(PIUTILS_LIB pi-utils PATH ${PI_ROBOT_HOME_BUILD})
 find_library(PILIBRARY_LIB pi-library PATH ${PI_ROBOT_HOME_BUILD})
 
-#FFTW3 built from source in the project folder (override with -DFFTW_HOME=...)
-set(FFTW_HOME ${PROJECT_SOURCE_DIR}/fftw-3.3.11 CACHE PATH "FFTW3 source/build folder")
-find_library(FFTW3_LIB NAMES libfftw3.a fftw3 PATHS ${FFTW_HOME}/.libs NO_DEFAULT_PATH)
-IF(NOT FFTW3_LIB)
-    message(FATAL_ERROR "FFTW3 library not found in ${FFTW_HOME}/.libs (run ./configure && make there)")
+#
+# FFTW3 (double precision)
+#   1. FFTW_HOME: FFTW source build tree (api/, .libs/) or install prefix (include/, lib/)
+#   2. system folders (libfftw3-dev package, /usr/local after "make install")
+# A candidate is used only if a test program links against it (rejects e.g. an x86_64
+# libfftw3.a copied to the Raspberry Pi).
+#
+set(FFTW_HOME ${PROJECT_SOURCE_DIR}/fftw-3.3.11 CACHE PATH "FFTW3 source build tree or install prefix")
+
+include(CheckCSourceCompiles)
+function(fftw_check_link inc lib result)
+    set(CMAKE_REQUIRED_INCLUDES ${inc})
+    set(CMAKE_REQUIRED_LIBRARIES ${lib} m)
+    set(CMAKE_REQUIRED_QUIET ON)
+    unset(_FFTW_LINK_OK CACHE)
+    check_c_source_compiles("#include <fftw3.h>
+int main(void){ fftw_plan p = fftw_plan_dft_r2c_1d(8, 0, 0, FFTW_ESTIMATE); (void)p; return 0; }" _FFTW_LINK_OK)
+    set(${result} ${_FFTW_LINK_OK} PARENT_SCOPE)
+    unset(_FFTW_LINK_OK CACHE)
+endfunction()
+
+#search again on every configure so a changed FFTW_HOME or a new install is picked up
+unset(FFTW3_HOME_INC CACHE)
+unset(FFTW3_HOME_LIB CACHE)
+unset(FFTW3_SYS_INC CACHE)
+unset(FFTW3_SYS_LIB CACHE)
+unset(FFTW3_INCLUDE_DIR)
+unset(FFTW3_LIB)
+
+find_path(FFTW3_HOME_INC fftw3.h PATHS ${FFTW_HOME}/api ${FFTW_HOME}/include NO_DEFAULT_PATH)
+find_library(FFTW3_HOME_LIB NAMES fftw3 PATHS ${FFTW_HOME}/.libs ${FFTW_HOME}/lib NO_DEFAULT_PATH)
+IF(FFTW3_HOME_INC AND FFTW3_HOME_LIB)
+    fftw_check_link(${FFTW3_HOME_INC} ${FFTW3_HOME_LIB} _fftw_home_ok)
+    IF(_fftw_home_ok)
+        set(FFTW3_INCLUDE_DIR ${FFTW3_HOME_INC})
+        set(FFTW3_LIB ${FFTW3_HOME_LIB})
+    ELSE()
+        message(WARNING "FFTW3 in ${FFTW_HOME} cannot be linked (built for another architecture?), trying system FFTW3")
+    ENDIF()
 ENDIF()
+
+IF(NOT FFTW3_LIB)
+    find_path(FFTW3_SYS_INC fftw3.h)
+    find_library(FFTW3_SYS_LIB NAMES fftw3)
+    IF(FFTW3_SYS_INC AND FFTW3_SYS_LIB)
+        fftw_check_link(${FFTW3_SYS_INC} ${FFTW3_SYS_LIB} _fftw_sys_ok)
+        IF(_fftw_sys_ok)
+            set(FFTW3_INCLUDE_DIR ${FFTW3_SYS_INC})
+            set(FFTW3_LIB ${FFTW3_SYS_LIB})
+        ENDIF()
+    ENDIF()
+ENDIF()
+
+IF(NOT FFTW3_LIB)
+    message(FATAL_ERROR "FFTW3 not found. Install libfftw3-dev, or build FFTW (./configure && make) "
+        "and pass its source or install folder with -DFFTW_HOME=<path> (current: ${FFTW_HOME})")
+ENDIF()
+message(STATUS "FFTW3_INCLUDE_DIR: ${FFTW3_INCLUDE_DIR}")
 message(STATUS "FFTW3_LIB: ${FFTW3_LIB}")
 
 set(EXTRA_LIBS ${EXTRA_LIBS} ${PIUTILS_LIB} ${PILIBRARY_LIB} ${FFTW3_LIB} pthread dl curl crypt)
@@ -80,7 +132,7 @@ include_directories(BEFORE
     ${PI_ROBOT_HOME}
     ${PI_ROBOT_HOME}/pi-utils
     ${PI_ROBOT_HOME}/pi-library
-    ${FFTW_HOME}/api
+    ${FFTW3_INCLUDE_DIR}
 )
 
 aux_source_directory(${PROJECT_SOURCE_DIR} CMUSIC_SOURCES)
