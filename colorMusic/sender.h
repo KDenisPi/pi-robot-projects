@@ -111,33 +111,22 @@ public:
     static void worker(Sender* p){
         logger::log(logger::LLOG::INFO, "sendr", std::string(__func__) + " Started");
 
-        int i_idx = 0;      //Index for received values
-        const int data_count = 0; //Number of received values
-        int load_loops = 0; //The number of loops necessary for destination array filling
-
         for (VConsm::iterator it = p->consumers.begin() ; it != p->consumers.end(); ++it){
             it->get()->start();
         }
 
-        auto fn_event = [p](int idx) { return ((idx == p->_data->idx.load()) && !p->is_stop_signal());};
         for(;;){
-
-            while(fn_event(i_idx))
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            //wait for a new chunk; time out regularly to check the stop signal
+            while(!p->is_stop_signal() && !p->_data->acquire(std::chrono::milliseconds(10))){
             }
-
-            i_idx = p->_data->idx;
-
-            //std::cout << "Snd Index: " << i_idx << std::endl;
-
-            logger::log(logger::LLOG::DEBUG, "sendr", std::string(__func__) + " Data index: " + std::to_string(i_idx) + " or finish " + std::to_string(p->is_stop_signal()));
 
             if(p->is_stop_signal()){
                 break;
             }
 
-            auto rawdata = p->_data->get(i_idx);
+            logger::log(logger::LLOG::DEBUG, "sendr", std::string(__func__) + " New data");
+
+            auto rawdata = p->_data->read_buffer();
             p->fft_proc->process(rawdata, p->get_size(), p->data_out, p->d_size());
 
             for (VConsm::iterator it = p->consumers.begin() ; it != p->consumers.end(); ++it){

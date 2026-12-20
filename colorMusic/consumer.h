@@ -17,6 +17,9 @@
 #include <tuple>
 
 #include "logger.h"
+#include <atomic>
+#include <mutex>
+
 #include "Threaded.h"
 #include "colormusic_hw.h"
 
@@ -192,7 +195,11 @@ public:
         if(trans){
             bool fr2col = freq_to_color((uint32_t) pwr_avg);
 
-            set_busy(true);
+            {
+                //set the flag under the lock so the worker cannot miss the notification
+                std::lock_guard<std::mutex> lk(cv_m);
+                set_busy(true);
+            }
             cv.notify_one();
         }
 
@@ -226,7 +233,7 @@ public:
      * @return false
      */
     const bool is_has_job() const {
-        return _busy;
+        return _busy.load();
     }
 
     /**
@@ -235,7 +242,7 @@ public:
      * @param busy
      */
     void set_busy(const bool busy = true) {
-        _busy = busy;
+        _busy.store(busy);
     }
 
     /**
@@ -595,7 +602,7 @@ private:
         cs.set_pidx(0);
     }
 
-    bool _busy = false;
+    std::atomic_bool _busy{false};
     bool _extend_data = false;
 
    const int get_items_to_shift() {

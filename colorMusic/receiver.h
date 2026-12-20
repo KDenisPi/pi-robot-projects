@@ -122,14 +122,13 @@ public:
         }
 
         fload buff;
-        int rcv_index = 0;
         bool success = true;
         std::chrono::time_point<std::chrono::system_clock> tp_start, tp_end;
 
         while(!p->is_stop_signal()){
 
-            p->_data->clear(rcv_index);
-            auto rdata = p->_data->get(rcv_index);
+            p->_data->clear_write_buffer();
+            auto rdata = p->_data->write_buffer();
 
             tp_start = std::chrono::system_clock::now();
             for(int i=0; i < FftProc::chunk_size(); i++){
@@ -170,12 +169,10 @@ public:
                 break;
             }
 
-            //update atomic value - start send thread
-            p->_data->idx = rcv_index;
+            //hand the chunk over to the send thread
+            p->_data->publish();
 
-            logger::log(logger::LLOG::DEBUG, "recv", std::string(__func__) + " Processed (ms): " + std::to_string(e_time) + " Index: " + std::to_string(rcv_index));
-
-            rcv_index = (rcv_index==1? 0 : 1);
+            logger::log(logger::LLOG::DEBUG, "recv", std::string(__func__) + " Processed (ms): " + std::to_string(e_time));
 
             /*
                 Now let's emulate delay if data loaded from the file
