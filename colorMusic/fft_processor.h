@@ -203,6 +203,15 @@ public:
         return _chunk_interval;
     }
 
+    /**
+     * @brief Sample rate the FFT is designed for (samples/sec)
+     *
+     * @return const int
+     */
+    static const int freq() {
+        return _freq;
+    }
+
     static const int freq_per_coefficient() {
         return _freq_per_coefficient;
     }

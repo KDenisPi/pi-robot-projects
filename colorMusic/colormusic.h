@@ -30,15 +30,15 @@ public:
     /**
      * @brief Construct a new Color Music object
      *
-     * @param filename
+     * @param input
      * @param params
      * @param dbg_out
      */
-    ColorMusic(const std::string& filename, const ConsumerSettings& params, const bool dbg_out = false){
+    ColorMusic(const InputSettings& input, const ConsumerSettings& params, const bool dbg_out = false){
         logger::log(logger::LLOG::INFO, "cmusic", std::string(__func__));
 
-        _data = std::make_shared<CrossData>(FftProc::chunk_size()); //2000
-        _recv = std::make_shared<Receiver>(_data, filename);
+        _data = std::make_shared<CrossData>(FftProc::chunk_size()); //1764
+        _recv = std::make_shared<Receiver>(_data, input);
         _sendr = std::make_shared<Sender>(_data);
 
         logger::log(logger::LLOG::INFO, "cmusic", std::string(__func__) + params.to_string());

@@ -24,17 +24,40 @@
 #include <chrono>
 #include <ctime>
 #include <thread>
+#include <memory>
 
 #include "Threaded.h"
 #include "cmusicdata.h"
 #include "colors.h"
 #include "fft_processor.h"
+#include "alsa_source.h"
 
 namespace cmusic {
 
-/*
-arecord --file-type raw --channels=1 --rate=40000 --format=FLOAT_LE -D plughw --buffer-size=0
-*/
+/**
+ * @brief Where the audio comes from
+ *
+ * Alsa  - capture directly from an ALSA device (default, Behringer UCA202)
+ * Stdin - raw FLOAT_LE mono samples on stdin (e.g. piped from arecord)
+ * File  - raw FLOAT_LE mono samples from a file, played back in real time
+ */
+struct InputSettings {
+    enum class Source { Alsa, Stdin, File };
+
+    Source source = Source::Alsa;
+    std::string filename;
+    std::string device = "hw:CARD=CODEC,DEV=0";
+    unsigned int channels = 2;
+
+    const std::string to_string() const {
+        switch(source){
+            case Source::Alsa:  return "ALSA device: " + device + " channels: " + std::to_string(channels);
+            case Source::Stdin: return "stdin";
+            case Source::File:  return "file: " + filename;
+        }
+        return "unknown";
+    }
+};
 
 class Receiver : public piutils::Threaded {
 public:
@@ -44,9 +67,15 @@ public:
      * @param data
      * @param filename
      */
-    Receiver(const CrossDataPtr& data, const std::string& filename = "") : _filename(filename), _data(data) {
-        logger::log(logger::LLOG::INFO, "recv", std::string(__func__) + " Source: " + filename);
-        _fd = (filename.empty() ? dup(STDIN_FILENO) : open(filename.c_str(), O_RDONLY|O_SYNC));
+    Receiver(const CrossDataPtr& data, const InputSettings& input) : _data(data), _input(input) {
+        logger::log(logger::LLOG::INFO, "recv", std::string(__func__) + " Source: " + input.to_string());
+
+        if(is_alsa()){
+            _alsa = std::make_unique<AlsaSource>(input.device, input.channels, FftProc::freq());
+            return;
+        }
+
+        _fd = (if_stdin() ? dup(STDIN_FILENO) : open(input.filename.c_str(), O_RDONLY|O_SYNC));
         logger::log(logger::LLOG::INFO, "recv", std::string(__func__) + " Source FD: " + std::to_string(_fd));
 
         std::cout << "File descriptor: " << _fd << std::endl;
@@ -131,6 +160,23 @@ public:
             auto rdata = p->_data->write_buffer();
 
             tp_start = std::chrono::system_clock::now();
+
+            if(p->is_alsa()){
+                //blocks until the chunk is complete; recovers from overruns and device loss itself
+                if(!p->_alsa->read_chunk(rdata.get(), FftProc::chunk_size(), [p](){ return p->is_stop_signal(); })){
+                    break; //stop requested
+                }
+
+                p->_data->publish();
+
+                //heartbeat: stability statistics once per minute
+                if(p->_alsa->chunks() % p->heartbeat_chunks() == 0){
+                    logger::log(logger::LLOG::INFO, "recv", std::string(__func__) + " Chunks: " + std::to_string(p->_alsa->chunks()) +
+                        " Overruns: " + std::to_string(p->_alsa->overruns()) + " Reopens: " + std::to_string(p->_alsa->reopens()));
+                }
+                continue;
+            }
+
             for(int i=0; i < FftProc::chunk_size(); i++){
                 //read the whole float value, short reads are possible on pipes
                 size_t total = 0;
@@ -177,7 +223,7 @@ public:
             /*
                 Now let's emulate delay if data loaded from the file
             */
-           if(!p->if_stdin() && e_time < FftProc::chunk_interval()){
+           if(p->if_file() && e_time < FftProc::chunk_interval()){
                 logger::log(logger::LLOG::DEBUG, "recv", std::string(__func__) + " Emulated delay for (ms): " + std::to_string(FftProc::chunk_interval()-e_time));
                 std::this_thread::sleep_for (std::chrono::milliseconds(FftProc::chunk_interval()-e_time));
            }
@@ -196,7 +242,7 @@ public:
     const bool check_source() const{
         logger::log(logger::LLOG::INFO, "recv", std::string(__func__));
 
-        if(!if_stdin())
+        if(!if_stdin()) //ALSA device is opened (with retries) by the reader, file is ready
             return true;
 
         fd_set readfds;
@@ -237,7 +283,7 @@ public:
      * @return false
      */
     const bool is_ready() const {
-        return (_fd>=0);
+        return (is_alsa() ? static_cast<bool>(_alsa) : _fd>=0);
     }
 
     /**
@@ -247,14 +293,30 @@ public:
      * @return false
      */
     const bool if_stdin() const {
-        return _filename.empty();
+        return _input.source == InputSettings::Source::Stdin;
+    }
+
+    const bool if_file() const {
+        return _input.source == InputSettings::Source::File;
+    }
+
+    const bool is_alsa() const {
+        return _input.source == InputSettings::Source::Alsa;
+    }
+
+    /**
+     * @brief Number of chunks between two heartbeat log records (one minute)
+     */
+    const uint64_t heartbeat_chunks() const {
+        return 60000 / FftProc::chunk_interval();
     }
 
     CrossDataPtr _data;
 
 private:
-    int _fd;
-    std::string _filename;
+    int _fd = -1;
+    InputSettings _input;
+    std::unique_ptr<AlsaSource> _alsa;
 };
 
 }//namespace

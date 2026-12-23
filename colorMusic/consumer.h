@@ -39,7 +39,7 @@ public:
      * @return const std::string
      */
     const std::string to_string() const{
-        const std::string result = std::string("SLoops: ") + std::to_string(skip_loops) + " PIfx: " + std::to_string(pal_index) + " Shift: "+ std::to_string(sft_items);
+        const std::string result = std::string("SLoops: ") + std::to_string(skip_loops) + " PIfx: " + std::to_string(pal_index) + " Shift: "+ std::to_string(sft_items) + " Dir: " + rdir;
         return result;
     }
 
@@ -86,13 +86,23 @@ public:
         skip_loops = sloops;
     }
 
+    /**
+     * @brief Folder for output files (HTML). A trailing '/' is added if missing.
+     */
+    void set_rdirect(const std::string& dir){
+        rdir = dir.empty() ? std::string("./") : dir;
+        if(rdir.back() != '/'){
+            rdir += '/';
+        }
+    }
+
 private:
     int skip_loops = 3;     //skip number of input loops for output
     int pal_index = 0;      //index of palette should be used for output
     int sft_items = 0;      //number of items should we shift for output
 
     int ln_pfile = 200;
-    std::string rdir = "./";
+    std::string rdir = "./data/";
 };
 
 

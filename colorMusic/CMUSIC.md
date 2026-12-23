@@ -8,8 +8,11 @@ HTML tables, so the output can be inspected in a browser.
 
 ## Functionality
 
-- **Audio input** — mono, 32‑bit float little‑endian samples at 44100 Hz, read from
-  `stdin` (normally piped from `arecord`) or from a raw file (`--file`).
+- **Audio input** — 44100 Hz, captured directly from an ALSA device (default
+  `hw:CARD=CODEC,DEV=0`, Behringer UCA202) as S16_LE mono or stereo (averaged to mono).
+  Overruns are recovered, and a lost device (USB unplug, not yet present at boot) is
+  reopened once per second. Alternatively mono 32‑bit float little‑endian samples are read
+  from `stdin` (`--stdin`, piped from `arecord`) or from a raw file (`--file`).
 - **Spectrum analysis** — every 40 ms chunk (1764 samples) is transformed with FFTW
   (`fftw_plan_dft_r2c_1d`). Power of each coefficient is computed in dB
   (`10·log10(re² + im²)`) and the maximum of 4 neighbouring coefficients
@@ -22,7 +25,7 @@ HTML tables, so the output can be inspected in a browser.
   - **WS2801 LED strip** (63 LEDs, SPI at 2 MHz, real hardware only). The 220
     intervals are reduced to 63 values (loudest value per group, weak values dropped).
   - **HTML debug output** — two tables, one with all 220 intervals and one with the
-    63 LED values, written to `colormusic_<items>_<part>.html` (200 rows per file,
+    63 LED values, written to `<data_dir>/colormusic_<items>_<part>.html` (200 rows per file,
     up to 10 rotating files).
 - **Effects** — frame skipping (`--loop_skip`) to slow down LED changes, two LED
   palettes (`--palidx`), and a rotating shift of the LED picture (`--shift`).
@@ -30,21 +33,39 @@ HTML tables, so the output can be inspected in a browser.
 ## Usage
 
 ```
-cmusicd [--file input_file.raw] [--loop_skip n] [--html] [--palidx n] [--shift n] [--help]
+cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw]
+        [--loop_skip n] [--html] [--palidx n] [--shift n] [--help]
 ```
 
 | Option | Range | Default | Meaning |
 |---|---|---|---|
-| `--file` | path | stdin | Read raw float samples from a file instead of stdin (played back in real time) |
+| `--device` | ALSA name | `hw:CARD=CODEC,DEV=0` | ALSA capture device. Use the card name, not the number: numbers change between boots |
+| `--channels` | 1–2 | 2 | ALSA capture channels; 2 = stereo averaged to mono |
+| `--stdin` | — | off | Read raw FLOAT_LE mono samples from stdin instead of ALSA |
+| `--file` | path | — | Read raw FLOAT_LE mono samples from a file instead of ALSA (played back in real time) |
 | `--loop_skip` | 0–6 | 3 | Number of frames skipped between two outputs |
+| `--data_dir` | path | `./data/` | Folder for output files (HTML); created if missing |
 | `--html` | — | off | Also write HTML output on real hardware (always on for PC builds) |
 | `--palidx` | 0–1 | 0 | LED palette: 0 — full color, 1 — pure R/G/B |
 | `--shift` | 1–6 | 0 | Rotate the LED picture by n positions more on every frame |
 
-Live input from the microphone/line‑in (`run_record.sh`):
+Live input from the UCA202 line‑in (default):
 
 ```
-arecord --file-type raw --channels=1 --rate=44100 --format=FLOAT_LE -D pulse --buffer-size=50 | ./build/cmusicd
+./build/cmusicd
+```
+
+The receiver logs a heartbeat once per minute: chunks processed, overruns and device reopens.
+
+Only one instance may capture from ALSA: the daemon takes an exclusive `flock()` on
+`/run/lock/cmusicd.lock` (it contains the owner's PID). A second instance exits with
+"Another cmusicd is already running (PID n)". The kernel releases the lock when the process
+ends, also after a crash or `kill -9`. `--file` and `--stdin` runs take no lock.
+
+Legacy pipeline (`run_record.sh`):
+
+```
+arecord --file-type raw --channels=1 --rate=44100 --format=FLOAT_LE -D pulse --buffer-size=50 | ./build/cmusicd --stdin
 ```
 
 Signals `SIGINT` (Ctrl‑C), `SIGTERM` and `SIGQUIT` stop the daemon cleanly.
@@ -54,8 +75,8 @@ be writable.
 ## Architecture
 
 ```
-            stdin / file
-                 │  float samples, 44.1 kHz
+      ALSA / stdin / file
+                 │  samples, 44.1 kHz
                  ▼
         ┌──────────────────┐   publish()   ┌──────────────┐  acquire()  ┌──────────────────────┐
         │ Receiver thread  │ ────────────► │  CMusicData  │ ──────────► │    Sender thread     │
@@ -76,9 +97,12 @@ be writable.
 
 ### Threads and data flow
 
-1. **Receiver** (`receiver.h`) waits for input on stdin (or opens the file), reads
-   exactly 1764 floats per chunk into the write buffer, and publishes it. When reading
-   from a file it sleeps to emulate real‑time pacing.
+1. **Receiver** (`receiver.h`) reads exactly 1764 samples per chunk into the write
+   buffer and publishes it. With ALSA (`alsa_source.h`) the device is opened non‑blocking
+   (period 441 frames = 10 ms, buffer 8 periods = 80 ms) and polled with a 200 ms timeout,
+   so a stop request is noticed quickly. A chunk interrupted by an overrun or device loss
+   is discarded and filled again. On stdin it waits for input; when reading from a file
+   it sleeps to emulate real‑time pacing.
 2. **CMusicData** (`cmusicdata.h`) is a triple buffer: the Receiver owns the write
    buffer, the Sender owns the read buffer, the third holds the newest chunk. Buffers are
    swapped under a mutex, so neither side ever touches a buffer in use by the other. If the
@@ -98,7 +122,9 @@ be writable.
 |---|---|
 | `main.cpp` | Command line parsing, logger setup, signal handlers, start/stop |
 | `colormusic.h` | `ColorMusic` — creates shared data, Receiver, Sender and the consumers |
-| `receiver.h` | `Receiver` — reads raw samples from stdin or file |
+| `receiver.h` | `InputSettings`, `Receiver` — reads chunks from ALSA, stdin or file |
+| `single_instance.h` | `SingleInstance` — exclusive lock file, one ALSA capturing instance |
+| `alsa_source.h` | `AlsaSource` — ALSA capture, S16 → float mono, overrun recovery, reopen on device loss |
 | `cmusicdata.h` | `CMusicData` — triple buffer between Receiver and Sender |
 | `sender.h` | `Sender` — runs the FFT and dispatches results to consumers |
 | `fft_processor.h` | `FftProc` — FFTW wrapper and stream constants (rate, chunk size, intervals) |

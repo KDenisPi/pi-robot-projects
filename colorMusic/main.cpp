@@ -12,9 +12,12 @@
 #include <stdlib.h>
 #include <iostream>
 #include <memory>
+#include <filesystem>
+#include <system_error>
 
 #include "logger.h"
 #include "colormusic.h"
+#include "single_instance.h"
 
 void sigHandlerCtrlc(int sign);
 int  get_int_value(const char* prm_val, const int val_min, const int val_max, const int val_def);
@@ -76,7 +79,8 @@ int main (int argc, char* argv[])
     //Command line parameters
     //
     int loop_skip = 3, palidx = 0, itms_shift = 0;
-    std::string filename;
+    cmusic::InputSettings input;
+    std::string data_dir = "./data/";
     bool dbg_out = false;
     for(int i=1; i<argc; i++){
         const std::string prm = std::string(argv[i]);
@@ -102,10 +106,37 @@ int main (int argc, char* argv[])
             }
         }
 
-        //input filename
+        //input filename (raw FLOAT_LE mono)
         if(prm == "--file"){
             if(i+1 < argc){
-              filename  = std::string(argv[i+1]);
+              input.source = cmusic::InputSettings::Source::File;
+              input.filename  = std::string(argv[i+1]);
+            }
+        }
+
+        //raw FLOAT_LE mono on stdin (arecord pipeline)
+        if(prm == "--stdin"){
+            input.source = cmusic::InputSettings::Source::Stdin;
+        }
+
+        //ALSA capture device
+        if(prm == "--device"){
+            if(i+1 < argc){
+              input.device  = std::string(argv[i+1]);
+            }
+        }
+
+        //ALSA capture channels: 1 - mono, 2 - stereo averaged to mono
+        if(prm == "--channels"){
+            if(i+1 < argc){
+              input.channels  = static_cast<unsigned int>(get_int_value(argv[i+1], 1, 2, 2));
+            }
+        }
+
+        //folder for output files (HTML)
+        if(prm == "--data_dir"){
+            if(i+1 < argc){
+              data_dir  = std::string(argv[i+1]);
             }
         }
 
@@ -115,17 +146,50 @@ int main (int argc, char* argv[])
         }
 
         if(prm == "--help" || prm == "-h"){
-            std::cout << "cmusicd [--file input_file.raw] [--loop_skip n] [--html] [--help] [--palidx n] [--shift n]" << std::endl;
+            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--help] [--palidx n] [--shift n]" << std::endl;
+            std::cout << "  Default input: ALSA device " << input.device << ", " << input.channels << " channels" << std::endl;
             exit(EXIT_SUCCESS);
         }
     }
 
     logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " loop skip: " + std::to_string(loop_skip));
-    std::clog << "Skip loops for out: " << loop_skip << " Filename: " << filename << " Use HTML (dbg): "
+    logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " input: " + input.to_string());
+    std::clog << "Skip loops for out: " << loop_skip << " Input: " << input.to_string() << " Use HTML (dbg): "
         << dbg_out << " Palette idx: " << palidx << " Shift: " << itms_shift << std::endl;
 
+    //ALSA hw devices are exclusive: allow only one capturing instance
+    cmusic::SingleInstance instance_lock;
+    if(input.source == cmusic::InputSettings::Source::Alsa){
+        std::string lock_error;
+        if(!instance_lock.acquire(lock_error)){
+            logger::log(logger::LLOG::ERROR, "main", std::string(__func__) + " " + lock_error);
+            std::cerr << lock_error << std::endl;
+
+            logger::finish();
+            logger::release();
+            exit(EXIT_FAILURE);
+        }
+        logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " Lock: " + instance_lock.path());
+    }
+
     cmusic::ConsumerSettings cs(loop_skip, palidx, itms_shift);
-    cmusic::cmusic = std::make_shared<cmusic::ColorMusic>(filename, cs, dbg_out);
+    cs.set_rdirect(data_dir);
+
+    //create the output folder if needed
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(cs.rdirect(), ec);
+        if(ec){
+            const std::string msg = "Cannot create data folder " + cs.rdirect() + ": " + ec.message();
+            logger::log(logger::LLOG::ERROR, "main", std::string(__func__) + " " + msg);
+            std::cerr << msg << std::endl;
+
+            logger::finish();
+            logger::release();
+            exit(EXIT_FAILURE);
+        }
+    }
+    cmusic::cmusic = std::make_shared<cmusic::ColorMusic>(input, cs, dbg_out);
 
     if(cmusic::cmusic->start()){
         cmusic::cmusic->wait();
