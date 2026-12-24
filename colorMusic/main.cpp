@@ -14,6 +14,7 @@
 #include <memory>
 #include <filesystem>
 #include <system_error>
+#include <ctime>
 
 #include "logger.h"
 #include "colormusic.h"
@@ -21,6 +22,7 @@
 
 void sigHandlerCtrlc(int sign);
 int  get_int_value(const char* prm_val, const int val_min, const int val_max, const int val_def);
+std::string record_path(const std::string& name, const std::string& data_dir);
 
 using namespace std;
 
@@ -53,6 +55,29 @@ int  get_int_value(const char* prm_val, const int val_min, const int val_max, co
     }
 }
 
+/**
+ * @brief Full name of the record file
+ *
+ * Empty name   - rec_YYYYmmdd_HHMMSS.raw in the data folder
+ * Relative     - inside the data folder
+ * Absolute     - as is
+ */
+std::string record_path(const std::string& name, const std::string& data_dir){
+    std::string fname = name;
+    if(fname.empty()){
+        char buff[64];
+        const std::time_t now = std::time(nullptr);
+        std::strftime(buff, sizeof(buff), "rec_%Y%m%d_%H%M%S.raw", std::localtime(&now));
+        fname = buff;
+    }
+
+    const std::filesystem::path path(fname);
+    if(path.is_absolute())
+        return path.string();
+
+    return (std::filesystem::path(data_dir) / path).string();
+}
+
 int main (int argc, char* argv[])
 {
     bool success = true;
@@ -82,6 +107,8 @@ int main (int argc, char* argv[])
     cmusic::InputSettings input;
     std::string data_dir = "./data/";
     bool dbg_out = false;
+    bool record = false;
+    std::string record_name;
     for(int i=1; i<argc; i++){
         const std::string prm = std::string(argv[i]);
 
@@ -140,16 +167,28 @@ int main (int argc, char* argv[])
             }
         }
 
+        //record received samples (raw FLOAT_LE mono), the file name is optional
+        if(prm == "--record"){
+            record = true;
+            if(i+1 < argc && std::string(argv[i+1]).rfind("--", 0) != 0){
+                record_name = std::string(argv[i+1]);
+            }
+        }
+
         //include HTML output
         if(prm == "--html"){
             dbg_out = true;
         }
 
         if(prm == "--help" || prm == "-h"){
-            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--help] [--palidx n] [--shift n]" << std::endl;
+            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]] [--help] [--palidx n] [--shift n]" << std::endl;
             std::cout << "  Default input: ALSA device " << input.device << ", " << input.channels << " channels" << std::endl;
             exit(EXIT_SUCCESS);
         }
+    }
+
+    if(record){
+        input.record = record_path(record_name, data_dir);
     }
 
     logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " loop skip: " + std::to_string(loop_skip));
@@ -189,6 +228,29 @@ int main (int argc, char* argv[])
             exit(EXIT_FAILURE);
         }
     }
+    //record file folder (it may differ from the data folder) and protection of the input file
+    if(record){
+        std::error_code ec;
+        const std::filesystem::path rpath(input.record);
+        std::string msg;
+
+        if(rpath.has_parent_path())
+            std::filesystem::create_directories(rpath.parent_path(), ec);
+        if(ec)
+            msg = "Cannot create record folder " + rpath.parent_path().string() + ": " + ec.message();
+        else if(input.source == cmusic::InputSettings::Source::File && std::filesystem::equivalent(rpath, input.filename, ec))
+            msg = "Record file is the input file: " + input.record;
+
+        if(!msg.empty()){
+            logger::log(logger::LLOG::ERROR, "main", std::string(__func__) + " " + msg);
+            std::cerr << msg << std::endl;
+
+            logger::finish();
+            logger::release();
+            exit(EXIT_FAILURE);
+        }
+    }
+
     cmusic::cmusic = std::make_shared<cmusic::ColorMusic>(input, cs, dbg_out);
 
     if(cmusic::cmusic->start()){

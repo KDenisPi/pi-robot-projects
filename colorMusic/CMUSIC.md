@@ -34,7 +34,8 @@ HTML tables, so the output can be inspected in a browser.
 
 ```
 cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw]
-        [--loop_skip n] [--html] [--palidx n] [--shift n] [--help]
+        [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]]
+        [--palidx n] [--shift n] [--help]
 ```
 
 | Option | Range | Default | Meaning |
@@ -45,6 +46,7 @@ cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw
 | `--file` | path | — | Read raw FLOAT_LE mono samples from a file instead of ALSA (played back in real time) |
 | `--loop_skip` | 0–6 | 3 | Number of frames skipped between two outputs |
 | `--data_dir` | path | `./data/` | Folder for output files (HTML); created if missing |
+| `--record` | path (optional) | off | Save the received samples as raw FLOAT_LE mono (replay with `--file`). No name: `rec_YYYYmmdd_HHMMSS.raw`; a relative name goes into `--data_dir` |
 | `--html` | — | off | Also write HTML output on real hardware (always on for PC builds) |
 | `--palidx` | 0–1 | 0 | LED palette: 0 — full color, 1 — pure R/G/B |
 | `--shift` | 1–6 | 0 | Rotate the LED picture by n positions more on every frame |
@@ -61,6 +63,18 @@ Only one instance may capture from ALSA: the daemon takes an exclusive `flock()`
 `/run/lock/cmusicd.lock` (it contains the owner's PID). A second instance exits with
 "Another cmusicd is already running (PID n)". The kernel releases the lock when the process
 ends, also after a crash or `kill -9`. `--file` and `--stdin` runs take no lock.
+
+Record a session and replay it later (about 10.6 MB per minute):
+
+```
+./build/cmusicd --record session1.raw        # writes ./data/session1.raw
+./build/cmusicd --file data/session1.raw     # same signal, played back in real time
+```
+
+The recorder writes on its own thread, so a slow disk (SD card) never stalls the capture.
+If the disk cannot keep up for 10 s, chunks are dropped and counted. On a write error
+(for example, the disk is full) the recording stops and the capture goes on. The heartbeat
+and the final log line show the recorded and dropped chunks.
 
 Legacy pipeline (`run_record.sh`):
 
@@ -124,6 +138,7 @@ be writable.
 | `colormusic.h` | `ColorMusic` — creates shared data, Receiver, Sender and the consumers |
 | `receiver.h` | `InputSettings`, `Receiver` — reads chunks from ALSA, stdin or file |
 | `single_instance.h` | `SingleInstance` — exclusive lock file, one ALSA capturing instance |
+| `recorder.h` | `Recorder` — writes received chunks to a raw file on its own thread |
 | `alsa_source.h` | `AlsaSource` — ALSA capture, S16 → float mono, overrun recovery, reopen on device loss |
 | `cmusicdata.h` | `CMusicData` — triple buffer between Receiver and Sender |
 | `sender.h` | `Sender` — runs the FFT and dispatches results to consumers |

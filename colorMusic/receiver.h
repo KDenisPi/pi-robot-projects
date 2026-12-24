@@ -31,6 +31,7 @@
 #include "colors.h"
 #include "fft_processor.h"
 #include "alsa_source.h"
+#include "recorder.h"
 
 namespace cmusic {
 
@@ -48,12 +49,14 @@ struct InputSettings {
     std::string filename;
     std::string device = "hw:CARD=CODEC,DEV=0";
     unsigned int channels = 2;
+    std::string record; //record received samples to this file (raw FLOAT_LE mono), empty - off
 
     const std::string to_string() const {
+        const std::string rec = (record.empty() ? "" : " record: " + record);
         switch(source){
-            case Source::Alsa:  return "ALSA device: " + device + " channels: " + std::to_string(channels);
-            case Source::Stdin: return "stdin";
-            case Source::File:  return "file: " + filename;
+            case Source::Alsa:  return "ALSA device: " + device + " channels: " + std::to_string(channels) + rec;
+            case Source::Stdin: return "stdin" + rec;
+            case Source::File:  return "file: " + filename + rec;
         }
         return "unknown";
     }
@@ -69,6 +72,10 @@ public:
      */
     Receiver(const CrossDataPtr& data, const InputSettings& input) : _data(data), _input(input) {
         logger::log(logger::LLOG::INFO, "recv", std::string(__func__) + " Source: " + input.to_string());
+
+        if(!input.record.empty()){
+            _recorder = std::make_unique<Recorder>(input.record);
+        }
 
         if(is_alsa()){
             _alsa = std::make_unique<AlsaSource>(input.device, input.channels, FftProc::freq());
@@ -150,6 +157,11 @@ public:
             return;
         }
 
+        if(p->_recorder && !p->_recorder->start()){
+            logger::log(logger::LLOG::ERROR, "recv", std::string(__func__) + " Finished. Cannot start recording");
+            return;
+        }
+
         fload buff;
         bool success = true;
         std::chrono::time_point<std::chrono::system_clock> tp_start, tp_end;
@@ -167,12 +179,16 @@ public:
                     break; //stop requested
                 }
 
+                if(p->_recorder)
+                    p->_recorder->push(rdata.get(), FftProc::chunk_size());
+
                 p->_data->publish();
 
                 //heartbeat: stability statistics once per minute
                 if(p->_alsa->chunks() % p->heartbeat_chunks() == 0){
                     logger::log(logger::LLOG::INFO, "recv", std::string(__func__) + " Chunks: " + std::to_string(p->_alsa->chunks()) +
-                        " Overruns: " + std::to_string(p->_alsa->overruns()) + " Reopens: " + std::to_string(p->_alsa->reopens()));
+                        " Overruns: " + std::to_string(p->_alsa->overruns()) + " Reopens: " + std::to_string(p->_alsa->reopens()) +
+                        (p->_recorder ? " Recorded: " + std::to_string(p->_recorder->written()) + " Dropped: " + std::to_string(p->_recorder->dropped()) : ""));
                 }
                 continue;
             }
@@ -215,6 +231,9 @@ public:
                 break;
             }
 
+            if(p->_recorder)
+                p->_recorder->push(rdata.get(), FftProc::chunk_size());
+
             //hand the chunk over to the send thread
             p->_data->publish();
 
@@ -229,6 +248,9 @@ public:
            }
 
         }
+
+        if(p->_recorder)
+            p->_recorder->stop(); //flush and close the file
 
         logger::log(logger::LLOG::INFO, "recv", std::string(__func__) + " Finished");
     }
@@ -317,6 +339,7 @@ private:
     int _fd = -1;
     InputSettings _input;
     std::unique_ptr<AlsaSource> _alsa;
+    std::unique_ptr<Recorder> _recorder;
 };
 
 }//namespace
