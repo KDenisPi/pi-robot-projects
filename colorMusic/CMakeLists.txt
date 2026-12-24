@@ -55,8 +55,36 @@ ENDIF(REAL_HARDWARE)
 message( STATUS "REAL_HARDWARE: ${REAL_HARDWARE}")
 #message( STATUS "THIRD_PARTY_HOME: ${THIRD_PARTY_HOME}")
 
-find_library(PIUTILS_LIB pi-utils PATH ${PI_ROBOT_HOME_BUILD})
-find_library(PILIBRARY_LIB pi-library PATH ${PI_ROBOT_HOME_BUILD})
+#
+# pi-robot libraries: first the pi-robot build folder (a fresh build that may not be
+# installed yet, matching the headers from the source tree), then the installed
+# libpi-robot package (/usr/lib). Override the folder with -DPI_ROBOT_HOME_BUILD=<path>.
+#
+set(PI_ROBOT_HOME_BUILD ${PI_ROBOT_HOME_BUILD} CACHE PATH "pi-robot build folder, searched before the installed libraries")
+set(PI_LIB_SOURCES "")
+foreach(pair "PIUTILS_LIB:pi-utils" "PILIBRARY_LIB:pi-library")
+    string(REPLACE ":" ";" pair_list ${pair})
+    list(GET pair_list 0 var)
+    list(GET pair_list 1 lib)
+    #search again on every configure: a new build or install is picked up
+    unset(${var} CACHE)
+    find_library(${var} NAMES ${lib} PATHS ${PI_ROBOT_HOME_BUILD} NO_DEFAULT_PATH)
+    IF(${var})
+        list(APPEND PI_LIB_SOURCES "build")
+    ELSE()
+        find_library(${var} NAMES ${lib})
+        IF(NOT ${var})
+            message(FATAL_ERROR "${lib} not found: build pi-robot (${PI_ROBOT_HOME_BUILD}) or install the libpi-robot package")
+        ENDIF()
+        list(APPEND PI_LIB_SOURCES "installed")
+    ENDIF()
+    message(STATUS "${lib}: ${${var}}")
+endforeach()
+list(REMOVE_DUPLICATES PI_LIB_SOURCES)
+list(LENGTH PI_LIB_SOURCES n_sources)
+IF(n_sources GREATER 1)
+    message(WARNING "pi-robot libraries come from both ${PI_ROBOT_HOME_BUILD} and the installed package: rebuild pi-robot completely or install it")
+ENDIF()
 
 #
 # FFTW3 (double precision)

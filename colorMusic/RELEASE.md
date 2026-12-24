@@ -11,7 +11,8 @@ CMake writes it into `version.h` together with the git commit of the build
 - **MINOR** — new functionality that keeps old command lines working.
 - **PATCH** — fixes only.
 
-Check a build: `./build/cmusicd --version` → `cmusicd 0.5.0 (git 219428e)`.
+Check a build: `./build/cmusicd --version` → `cmusicd 0.5.0 (git v0.5.0)` for the tagged
+release, `(git v0.5.0-3-gabc1234)` for a build 3 commits after it (commit `abc1234`).
 The version is also the first line of every run in the log. `-dirty` means the build
 had uncommitted changes.
 
@@ -30,6 +31,13 @@ had uncommitted changes.
    Reinstall the service (`sudo ./install_service.sh`) only if the release notes say so.
 
 ## Release notes
+
+### Unreleased
+
+**Fixed**
+- Build: the pi-robot libraries are taken from the pi-robot build folder first, then from
+  the installed package (before, `/usr/lib` always won, so a new pi-robot build that was
+  not installed yet was ignored). Override with `-DPI_ROBOT_HOME_BUILD=<path>`.
 
 ### 0.5.0 — 2026-12-23
 
