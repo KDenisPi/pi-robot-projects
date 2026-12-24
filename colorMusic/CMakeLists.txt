@@ -130,9 +130,22 @@ ENDIF()
 set(EXTRA_LIBS ${EXTRA_LIBS} ${PIUTILS_LIB} ${PILIBRARY_LIB} ${FFTW3_LIB} asound pthread dl curl crypt)
 
 message( STATUS "CMAKE_SYSTEM_PROCESSOR: ${CMAKE_SYSTEM_PROCESSOR}")
-IF(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
-    message("cmusic 64")
-    set(EXTRA_LIBS  ${EXTRA_LIBS} fmt)
+#pi-utils uses fmt (x86_64 and ARM builds of pi-robot)
+find_library(FMT_LIB fmt)
+IF(FMT_LIB)
+    set(EXTRA_LIBS ${EXTRA_LIBS} ${FMT_LIB})
+ELSE()
+    message(WARNING "fmt not found (install libfmt-dev): pi-utils may not link")
+ENDIF()
+
+#64-bit std::atomic on 32-bit ARM (armv7l) needs libatomic
+IF(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    find_library(ATOMIC_LIB NAMES atomic libatomic.so.1)
+    IF(ATOMIC_LIB)
+        set(EXTRA_LIBS ${EXTRA_LIBS} ${ATOMIC_LIB})
+    ELSE()
+        set(EXTRA_LIBS ${EXTRA_LIBS} atomic)   #gcc finds it in its own library folder
+    ENDIF()
 ENDIF()
 
 #IF($ENV{USER} STREQUAL "pi")
