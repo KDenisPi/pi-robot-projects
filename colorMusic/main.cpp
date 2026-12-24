@@ -108,6 +108,9 @@ int main (int argc, char* argv[])
     std::string data_dir = "./data/";
     bool dbg_out = false;
     bool record = false;
+    bool screen = false;
+    int screen_skip = 0;
+    int32_t screen_color = cmusic::ConsumerSettings::screen_default_color;
     std::string record_name;
     for(int i=1; i<argc; i++){
         const std::string prm = std::string(argv[i]);
@@ -175,13 +178,48 @@ int main (int argc, char* argv[])
             }
         }
 
+        //spectrum bars on the screen (SDL2)
+        if(prm == "--screen"){
+            screen = true;
+        }
+
+        //define how many measurements shoud be ignored for the screen output
+        if(prm == "--screen_skip"){
+            if(i+1 < argc){
+                screen_skip = get_int_value(argv[i+1], 0, 6, 0);
+            }
+        }
+
+        //screen bar color: RRGGBB (hex, '#' or 0x allowed) or "palette" - color by frequency
+        if(prm == "--screen_color"){
+            if(i+1 < argc){
+                std::string val = std::string(argv[i+1]);
+                if(val == "palette"){
+                    screen_color = cmusic::ConsumerSettings::screen_palette;
+                }
+                else{
+                    if(!val.empty() && val[0] == '#') val = val.substr(1);
+                    else if(val.rfind("0x", 0) == 0 || val.rfind("0X", 0) == 0) val = val.substr(2);
+
+                    size_t pos = 0;
+                    long color = -1;
+                    try{ color = std::stol(val, &pos, 16); } catch(const std::logic_error&){}
+                    if(val.size() != 6 || pos != val.size() || color < 0){
+                        std::cerr << "Invalid --screen_color: " << argv[i+1] << " (expected RRGGBB or palette)" << std::endl;
+                        exit(EXIT_FAILURE);
+                    }
+                    screen_color = static_cast<int32_t>(color);
+                }
+            }
+        }
+
         //include HTML output
         if(prm == "--html"){
             dbg_out = true;
         }
 
         if(prm == "--help" || prm == "-h"){
-            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]] [--help] [--palidx n] [--shift n]" << std::endl;
+            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]] [--screen] [--screen_skip n] [--screen_color RRGGBB|palette] [--help] [--palidx n] [--shift n]" << std::endl;
             std::cout << "  Default input: ALSA device " << input.device << ", " << input.channels << " channels" << std::endl;
             exit(EXIT_SUCCESS);
         }
@@ -194,7 +232,7 @@ int main (int argc, char* argv[])
     logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " loop skip: " + std::to_string(loop_skip));
     logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " input: " + input.to_string());
     std::clog << "Skip loops for out: " << loop_skip << " Input: " << input.to_string() << " Use HTML (dbg): "
-        << dbg_out << " Palette idx: " << palidx << " Shift: " << itms_shift << std::endl;
+        << dbg_out << " Screen: " << screen << " skip: " << screen_skip << " Palette idx: " << palidx << " Shift: " << itms_shift << std::endl;
 
     //ALSA hw devices are exclusive: allow only one capturing instance
     cmusic::SingleInstance instance_lock;
@@ -211,7 +249,19 @@ int main (int argc, char* argv[])
         logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " Lock: " + instance_lock.path());
     }
 
+    if(screen && !cmusic::ColorMusic::screen_supported()){
+        const std::string msg = "Built without screen support: install libsdl2-dev and run cmake again";
+        logger::log(logger::LLOG::ERROR, "main", std::string(__func__) + " " + msg);
+        std::cerr << msg << std::endl;
+
+        logger::finish();
+        logger::release();
+        exit(EXIT_FAILURE);
+    }
+
     cmusic::ConsumerSettings cs(loop_skip, palidx, itms_shift);
+    cs.set_screen_skip(screen_skip);
+    cs.set_screen_color(screen_color);
     cs.set_rdirect(data_dir);
 
     //create the output folder if needed
@@ -251,7 +301,7 @@ int main (int argc, char* argv[])
         }
     }
 
-    cmusic::cmusic = std::make_shared<cmusic::ColorMusic>(input, cs, dbg_out);
+    cmusic::cmusic = std::make_shared<cmusic::ColorMusic>(input, cs, dbg_out, screen);
 
     if(cmusic::cmusic->start()){
         cmusic::cmusic->wait();

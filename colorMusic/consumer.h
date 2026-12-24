@@ -39,7 +39,7 @@ public:
      * @return const std::string
      */
     const std::string to_string() const{
-        const std::string result = std::string("SLoops: ") + std::to_string(skip_loops) + " PIfx: " + std::to_string(pal_index) + " Shift: "+ std::to_string(sft_items) + " Dir: " + rdir;
+        const std::string result = std::string("SLoops: ") + std::to_string(skip_loops) + " PIfx: " + std::to_string(pal_index) + " Shift: "+ std::to_string(sft_items) + " Dir: " + rdir + " Screen skip: " + std::to_string(scr_skip);
         return result;
     }
 
@@ -55,6 +55,8 @@ public:
         this->skip_loops = oth.skip_loops;
         this->ln_pfile = oth.ln_pfile;
         this->rdir = oth.rdir;
+        this->scr_skip = oth.scr_skip;
+        this->scr_color = oth.scr_color;
         return *this;
     }
 
@@ -89,6 +91,28 @@ public:
     /**
      * @brief Folder for output files (HTML). A trailing '/' is added if missing.
      */
+    const int screen_skip() const {
+        return scr_skip;
+    }
+
+    void set_screen_skip(const int sskip){
+        scr_skip = sskip;
+    }
+
+    /**
+     * @brief Screen bar color 0xRRGGBB, or screen_palette - color by frequency
+     */
+    const int32_t screen_color() const {
+        return scr_color;
+    }
+
+    void set_screen_color(const int32_t color){
+        scr_color = color;
+    }
+
+    static constexpr int32_t screen_palette = -1;
+    static constexpr int32_t screen_default_color = 0x38C8EE;
+
     void set_rdirect(const std::string& dir){
         rdir = dir.empty() ? std::string("./") : dir;
         if(rdir.back() != '/'){
@@ -103,6 +127,8 @@ private:
 
     int ln_pfile = 200;
     std::string rdir = "./data/";
+    int scr_skip = 0;       //skip number of input loops for the screen output
+    int32_t scr_color = screen_default_color;   //screen bar color, screen_palette - by frequency
 };
 
 
@@ -186,7 +212,7 @@ public:
      * @param data
      * @param d_size
      */
-    virtual bool process(const OutData& data, const int d_size, const double pwr_avg){
+    virtual bool process(const OutData& data, const int d_size, const double pwr_avg, const Levels& levels){
 
         if(is_has_job()) //consumer process the privious data
             return false;
@@ -331,7 +357,7 @@ public:
      *
      * @return const int
      */
-    const int skip_loops() const {
+    virtual const int skip_loops() const {
         return cs.skiplps();
     }
 

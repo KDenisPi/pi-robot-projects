@@ -20,6 +20,8 @@
 #include <fftw3.h>
 #include <cstdint>
 #include <functional>
+#include <vector>
+#include <cmath>
 
 namespace cmusic {
 
@@ -30,6 +32,7 @@ using MeasData = std::tuple<uint32_t, uint32_t, uint32_t>;
 using OutData = std::unique_ptr<MeasData[]>;
 using FftDouble = std::unique_ptr<double, std::function<void(double*)>>;
 using FftComplex = std::unique_ptr<fftw_complex, std::function<void(fftw_complex*)>>;
+using Levels = std::vector<float>;   //level of every FFT coefficient, dBFS
 
 class FftProc {
 public:
@@ -45,6 +48,8 @@ public:
         */
         buff_in = FftDouble((double*)fftw_malloc(sizeof(double) * FftProc::chunk_size()), [](double* ptr) { fftw_free(ptr); });
         buff_out = FftComplex((fftw_complex*)fftw_malloc(sizeof(fftw_complex) * FftProc::chunk_size()), [](fftw_complex* ptr) { fftw_free(ptr); });
+
+        _levels.assign(levels_count(), _level_silence);
 
         logger::log(logger::LLOG::INFO, "fftp", std::string(__func__) + " Chunks per interval: " + std::to_string(chunks_to_mitv));
     }
@@ -99,6 +104,11 @@ public:
         for(j=0; j<chunk_size()/2; j++){
 
             const fftw_complex* cpx = buff_out.get();
+
+            //level without any threshold (screen): 0 dBFS - full scale sine
+            const double pw = cpx[j][0]*cpx[j][0]+cpx[j][1]*cpx[j][1];
+            _levels[j] = (pw > 0 ? static_cast<float>(10*log10(pw) - _full_scale_db) : _level_silence);
+
             if(cpx[j][0]!=0 || cpx[j][1]!=0){
                 const double val = 10*log10(cpx[j][0]*cpx[j][0]+cpx[j][1]*cpx[j][1]);
 
@@ -212,6 +222,17 @@ public:
         return _freq;
     }
 
+    /**
+     * @brief Levels of all FFT coefficients of the last chunk, dBFS (index * freq_per_coefficient() = Hz)
+     */
+    const Levels& levels() const {
+        return _levels;
+    }
+
+    static const int levels_count() {
+        return _n/2;
+    }
+
     static const int freq_per_coefficient() {
         return _freq_per_coefficient;
     }
@@ -277,6 +298,11 @@ private:
     static const int _freq_per_coefficient = _freq/_n;
 
 private:
+    Levels _levels;
+    static constexpr float _level_silence = -200.0f;
+    //power of a full scale sine in its FFT coefficient: (N/2)^2
+    const double _full_scale_db = 20*log10(_n/2.0);
+
     double _power_level = 0.0;    //Amplitude change used for alignment values        fftw_plan my_plan;
 
 

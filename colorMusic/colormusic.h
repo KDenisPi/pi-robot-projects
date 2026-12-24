@@ -34,7 +34,7 @@ public:
      * @param params
      * @param dbg_out
      */
-    ColorMusic(const InputSettings& input, const ConsumerSettings& params, const bool dbg_out = false){
+    ColorMusic(const InputSettings& input, const ConsumerSettings& params, const bool dbg_out = false, const bool screen = false){
         logger::log(logger::LLOG::INFO, "cmusic", std::string(__func__));
 
         _data = std::make_shared<CrossData>(FftProc::chunk_size()); //1764
@@ -54,6 +54,23 @@ public:
             _sendr->add_consumer<cmusic::CmrHtml>(FftProc::freq_interval(), false, _gpio_provider, params);
             _sendr->add_consumer<cmusic::CmrHtml>(ws2801_leds(), true,  _gpio_provider, params);
         }
+
+#ifdef CMUSIC_SCREEN
+        if(screen){
+            _sendr->add_consumer<cmusic::CmrScreen>(FftProc::freq_interval(), false, _gpio_provider, params);
+        }
+#endif
+    }
+
+    /**
+     * @brief The screen consumer is built only if SDL2 was found
+     */
+    static constexpr bool screen_supported() {
+#ifdef CMUSIC_SCREEN
+        return true;
+#else
+        return false;
+#endif
     }
 
     /**

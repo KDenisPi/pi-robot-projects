@@ -111,6 +111,22 @@ ENDIF()
 message(STATUS "FFTW3_INCLUDE_DIR: ${FFTW3_INCLUDE_DIR}")
 message(STATUS "FFTW3_LIB: ${FFTW3_LIB}")
 
+#
+# SDL2 (optional): screen consumer, --screen
+#
+find_package(PkgConfig QUIET)
+IF(PkgConfig_FOUND)
+    pkg_check_modules(SDL2 QUIET sdl2)
+ENDIF()
+IF(SDL2_FOUND)
+    message(STATUS "SDL2 ${SDL2_VERSION}: screen output enabled")
+    add_compile_definitions(CMUSIC_SCREEN)
+    include_directories(${SDL2_INCLUDE_DIRS})
+    set(EXTRA_LIBS ${EXTRA_LIBS} ${SDL2_LIBRARIES})
+ELSE()
+    message(WARNING "SDL2 not found (install libsdl2-dev): built without screen output")
+ENDIF()
+
 set(EXTRA_LIBS ${EXTRA_LIBS} ${PIUTILS_LIB} ${PILIBRARY_LIB} ${FFTW3_LIB} asound pthread dl curl crypt)
 
 message( STATUS "CMAKE_SYSTEM_PROCESSOR: ${CMAKE_SYSTEM_PROCESSOR}")

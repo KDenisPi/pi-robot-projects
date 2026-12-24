@@ -23,6 +23,9 @@
 
 #include "consumer_html.h"
 #include "consumer_ws2801.h"
+#ifdef CMUSIC_SCREEN
+#include "consumer_screen.h"
+#endif
 
 namespace cmusic {
 
@@ -130,7 +133,7 @@ public:
             p->fft_proc->process(rawdata, p->get_size(), p->data_out, p->d_size());
 
             for (VConsm::iterator it = p->consumers.begin() ; it != p->consumers.end(); ++it){
-                it->get()->process(p->data_out , p->d_size(), p->fft_proc->power_correction());
+                it->get()->process(p->data_out , p->d_size(), p->fft_proc->power_correction(), p->fft_proc->levels());
             }
         }
 

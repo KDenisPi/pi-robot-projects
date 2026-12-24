@@ -27,6 +27,8 @@ HTML tables, so the output can be inspected in a browser.
   - **HTML debug output** — two tables, one with all 220 intervals and one with the
     63 LED values, written to `<data_dir>/colormusic_<items>_<part>.html` (200 rows per file,
     up to 10 rotating files).
+  - **Screen** (`--screen`, needs SDL2) — spectrum bars at 1024x600: a window on a
+    desktop, full screen through KMSDRM on a text console (Raspberry Pi). See *Screen output*.
 - **Effects** — frame skipping (`--loop_skip`) to slow down LED changes, two LED
   palettes (`--palidx`), and a rotating shift of the LED picture (`--shift`).
 
@@ -35,6 +37,7 @@ HTML tables, so the output can be inspected in a browser.
 ```
 cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw]
         [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]]
+        [--screen] [--screen_skip n] [--screen_color RRGGBB|palette]
         [--palidx n] [--shift n] [--help]
 ```
 
@@ -47,6 +50,9 @@ cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw
 | `--loop_skip` | 0–6 | 3 | Number of frames skipped between two outputs |
 | `--data_dir` | path | `./data/` | Folder for output files (HTML); created if missing |
 | `--record` | path (optional) | off | Save the received samples as raw FLOAT_LE mono (replay with `--file`). No name: `rec_YYYYmmdd_HHMMSS.raw`; a relative name goes into `--data_dir` |
+| `--screen` | — | off | Spectrum bars on the screen (SDL2) |
+| `--screen_skip` | 0–6 | 0 | Frames skipped between two screen updates (independent of `--loop_skip`) |
+| `--screen_color` | `RRGGBB` or `palette` | `38C8EE` | Bar color (`#` or `0x` prefix allowed); `palette` — color by frequency (HTML palette) |
 | `--html` | — | off | Also write HTML output on real hardware (always on for PC builds) |
 | `--palidx` | 0–1 | 0 | LED palette: 0 — full color, 1 — pure R/G/B |
 | `--shift` | 1–6 | 0 | Rotate the LED picture by n positions more on every frame |
@@ -85,6 +91,37 @@ arecord --file-type raw --channels=1 --rate=44100 --format=FLOAT_LE -D pulse --b
 Signals `SIGINT` (Ctrl‑C), `SIGTERM` and `SIGQUIT` stop the daemon cleanly.
 The log is written to `/var/log/pi-robot/cmusic_log_<date>`; the folder must exist and
 be writable.
+
+## Screen output
+
+`--screen` draws the spectrum with SDL2. It does not use the LED data: `FftProc` also keeps
+the level of every FFT coefficient (25 Hz each) in dBFS, without the 0 dB threshold of the
+LED intervals, so quiet parts of the spectrum are visible too.
+
+- **Bars** — 128 bars from 25 Hz to 20 kHz at the FFT resolution of 25 Hz. The axis is split
+  into sections, each with its own number of bars (`_sections` in `consumer_screen.h`):
+
+  | Section | Bars | Bar width |
+  |---|---|---|
+  | 25 Hz – 1 kHz | 20 | 25 Hz up to 275 Hz, then 50–125 Hz |
+  | 1 – 2.5 kHz | 37 | 25–75 Hz |
+  | 2.5 – 8 kHz | 44 | 50–200 Hz |
+  | 8 – 20 kHz | 27 | 275–675 Hz |
+
+  Inside a section the bars are logarithmic, never narrower than one coefficient.
+  The exact ranges are logged at start (`build_bars ... Hz:`). A bar shows its loudest
+  coefficient. The DC coefficient (0 Hz) is not shown. Bar positions are fractional, so the
+  bars fill the width; a label that would touch its neighbour is left out (50 Hz).
+- **Scale** — the full height is 60 dB. Its top follows loud parts at once and drops
+  3 dB/s, never below −40 dBFS, so silence stays low.
+- **Motion** — bars rise at once and fall at 1.5 heights/s; peak caps hold for 0.4 s.
+  `--screen_skip n` updates the screen only every n+1 frames (25 fps at 0).
+- **Axis** — grid lines and labels at 50, 100, 200, 500 Hz, 1, 2, 5, 10, 20 kHz.
+- **Window** — with `DISPLAY` or `WAYLAND_DISPLAY` set: a 1024x600 resizable window;
+  otherwise full screen (KMSDRM), drawn at 1024x600 and scaled to the screen mode.
+  Closing the window, Esc or Q stop the daemon like Ctrl‑C.
+- **Raspberry Pi** — needs the KMS driver (`dtoverlay=vc4-kms-v3d`, default on current
+  Raspberry Pi OS); the user must be in the `video` and `render` groups.
 
 ## Architecture
 
@@ -145,6 +182,7 @@ be writable.
 | `fft_processor.h` | `FftProc` — FFTW wrapper and stream constants (rate, chunk size, intervals) |
 | `consumer.h` | `ConsumerSettings` and `Consumer` base class: frame skipping, data reduction, color mapping, shift |
 | `consumer_ws2801.h` | `CmrWS2801` — WS2801 LED strip output over SPI (GPIO 18/19 as CE1/CE0) |
+| `consumer_screen.h` | `CmrScreen` — spectrum bars on the screen (SDL2) |
 | `consumer_html.h` | `CmrHtml` — HTML table output for debugging |
 | `colors.h` | Frequency bands and color palettes (HTML, LED, LED R/G/B only) |
 | `colormusic_hw.h` | GPIO provider type alias |
@@ -177,7 +215,8 @@ Dependencies:
   `include/` and `lib/`), then in the system folders (`libfftw3-dev`, `/usr/local`).
   A candidate is used only if a test program links against it, so a library built for
   another architecture is skipped. Override with `-DFFTW_HOME=<path>`.
-- `fmt` (x86_64 only), `curl`, `crypt`, `pthread`, `dl`.
+- `fmt` (x86_64 only), `curl`, `crypt`, `pthread`, `dl`, `asound` (`libasound2-dev`).
+- SDL2 (`libsdl2-dev`), optional: without it the daemon is built without `--screen`.
 
 ```
 cmake -Bbuild -H.
