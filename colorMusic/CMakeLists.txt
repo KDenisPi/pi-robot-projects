@@ -1,13 +1,20 @@
 cmake_minimum_required(VERSION 3.12)
 
 #project name
-project(cmusic)
+#version: MAJOR.MINOR.PATCH, see RELEASE.md
+project(cmusic VERSION 0.5.0)
 enable_testing()
 
 set(DAEMON ${PROJECT_NAME}d)
 
-set(VER_MJR 0)
-set(VER_MIN 45)
+#git commit of the build (updated when cmake runs); "unknown" outside a git checkout
+execute_process(COMMAND git describe --always --dirty
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    OUTPUT_VARIABLE CMUSIC_GIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+IF(NOT CMUSIC_GIT)
+    set(CMUSIC_GIT "unknown")
+ENDIF()
+message(STATUS "cmusic ${PROJECT_VERSION} (git ${CMUSIC_GIT})")
 
 #
 # C++ 14

@@ -82,9 +82,17 @@ int main (int argc, char* argv[])
 {
     bool success = true;
 
+    //before the log: works without the log folder
+    for(int i=1; i<argc; i++){
+        if(std::string(argv[i]) == "--version"){
+            std::cout << "cmusicd " << cmusic::version_string() << std::endl;
+            exit(EXIT_SUCCESS);
+        }
+    }
+
     logger::log_init("/var/log/pi-robot/cmusic_log");
     logger::set_level(logger::LLOG::INFO);
-    logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " cmusic");
+    logger::log(logger::LLOG::INFO, "main", std::string(__func__) + " cmusic " + cmusic::version_string());
 
 
     if(signal(SIGTERM, sigHandlerCtrlc) == SIG_ERR){
@@ -219,7 +227,8 @@ int main (int argc, char* argv[])
         }
 
         if(prm == "--help" || prm == "-h"){
-            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]] [--screen] [--screen_skip n] [--screen_color RRGGBB|palette] [--help] [--palidx n] [--shift n]" << std::endl;
+            std::cout << "cmusicd " << cmusic::version_string() << std::endl;
+            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]] [--screen] [--screen_skip n] [--screen_color RRGGBB|palette] [--version] [--help] [--palidx n] [--shift n]" << std::endl;
             std::cout << "  Default input: ALSA device " << input.device << ", " << input.channels << " channels" << std::endl;
             exit(EXIT_SUCCESS);
         }
