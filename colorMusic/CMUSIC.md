@@ -82,6 +82,19 @@ If the disk cannot keep up for 10 s, chunks are dropped and counted. On a write 
 (for example, the disk is full) the recording stops and the capture goes on. The heartbeat
 and the final log line show the recorded and dropped chunks.
 
+From the command line (`run_cmusic.sh`, foreground, Ctrl‑C to stop):
+
+```
+./run_cmusic.sh                          # options from /etc/default/cmusicd, as the service
+./run_cmusic.sh --screen --screen_skip 1 # these options instead
+./run_cmusic.sh --keep-service-stopped   # do not start the service again afterwards
+```
+
+The script runs `./build/cmusicd` from the project folder. If the `cmusicd` service is
+running, it stops it first (only one instance can capture; asks for the sudo password) and
+starts it again when the run ends. It checks that `/var/log/pi-robot` is writable and
+warns about devices the user cannot open (sound card, screen, keyboard, LED strip).
+
 Legacy pipeline (`run_record.sh`):
 
 ```
@@ -140,7 +153,8 @@ sudo ./install_service.sh --uninstall
   `ExecStart` = `./build/cmusicd $CMUSIC_OPTS`.
 - **Options** — `/etc/default/cmusicd`, `CMUSIC_OPTS="..."`. Created once (`--screen` if the
   binary has SDL2), never overwritten. After a change: `sudo systemctl restart cmusicd`.
-- **Groups** — `audio` (ALSA), `video` and `render` (screen), `gpio` and `spi` (WS2801) are
+- **Groups** — `audio` (ALSA), `video` and `render` (screen), `input` (keyboard on the
+  screen), `gpio` and `spi` (WS2801) are
   added as `SupplementaryGroups`, only those that exist on the machine. No root is needed:
   the LED strip uses `/dev/gpiomem` and `/dev/spidev0.x`.
 - **Restart** — `Restart=on-failure` after 3 s; a clean stop (`systemctl stop`, SIGTERM) is
@@ -155,6 +169,15 @@ sudo ./install_service.sh --uninstall
 - **Screen** — the service has no `DISPLAY`, so `--screen` goes full screen through KMSDRM.
   KMSDRM needs the display to be free: boot to the console, not to the desktop
   (`raspi-config` → System → Boot → Console).
+
+### Control
+
+| Where | How |
+|---|---|
+| Keyboard on the Pi | Esc or Q: stops cmusicd. A service stopped this way stays stopped (clean exit, no restart) until `sudo systemctl start cmusicd` or the next boot |
+| SSH | `sudo systemctl stop`, `start`, `restart cmusicd`; `systemctl status cmusicd`; `journalctl -u cmusicd -f` |
+| Command line run | Ctrl‑C, or Esc / Q on the screen |
+| Desktop window | Close the window, Esc or Q |
 
 ## Architecture
 
@@ -227,6 +250,7 @@ sudo ./install_service.sh --uninstall
 | `run_record.sh` | Live capture with `arecord` piped into `cmusicd` |
 | `cmusicd.service.in` | systemd unit template |
 | `install_service.sh` | Installs, enables or removes the `cmusicd` service |
+| `run_cmusic.sh` | Runs cmusicd in the foreground; stops and restarts the service around the run |
 
 ### Key constants (`fft_processor.h`)
 
@@ -269,3 +293,7 @@ user is `pi` or `-DREAL_HARDWARE=1` is given; otherwise the HTML consumers are u
   128 bars for 3.2 kHz; at 1024 px the narrowest readable bar (about 4 px) limits the
   range to about 6 kHz. Planned as an option such as `--screen_range 100-2000`; the Hz
   labels follow the range.
+- **Screen: touch control** — many 1024x600 HDMI panels have a USB touch panel; SDL
+  delivers touches as events next to the keyboard, so cmusicd can be controlled without a
+  keyboard or SSH. Ideas: a long press stops cmusicd, a tap switches the bar color mode or
+  the frequency range. The service already has the `input` group needed for the touch device.

@@ -14,7 +14,8 @@ StartLimitBurst=5
 [Service]
 Type=simple
 User=@USER@
-# audio - ALSA capture; video, render - screen (KMSDRM); gpio, spi - WS2801 LED strip
+# audio - ALSA capture; video, render - screen (KMSDRM); input - keyboard on the screen (Esc, Q);
+# gpio, spi - WS2801 LED strip
 SupplementaryGroups=@GROUPS@
 WorkingDirectory=@DIR@
 EnvironmentFile=-/etc/default/cmusicd

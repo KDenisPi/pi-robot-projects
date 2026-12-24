@@ -47,7 +47,7 @@ fi
 
 # only groups that exist on this machine: a missing group stops the service from starting
 groups=""
-for g in audio video render gpio spi; do
+for g in audio video render input gpio spi; do
     getent group "$g" >/dev/null && groups="$groups $g"
 done
 groups="${groups# }"
