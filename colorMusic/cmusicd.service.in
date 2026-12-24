@@ -1,0 +1,36 @@
+# cmusicd systemd unit template. install_service.sh fills in the user, this folder and the
+# supplementary groups, and installs it as /etc/systemd/system/cmusicd.service.
+# Options: /etc/default/cmusicd (CMUSIC_OPTS)
+
+[Unit]
+Description=cmusic color music daemon (ALSA -> FFT -> LEDs, screen)
+Documentation=file://@DIR@/CMUSIC.md
+After=sound.target
+Wants=sound.target
+# give up after 5 failed starts within 2 minutes (e.g. a configuration error)
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=@USER@
+# audio - ALSA capture; video, render - screen (KMSDRM); gpio, spi - WS2801 LED strip
+SupplementaryGroups=@GROUPS@
+WorkingDirectory=@DIR@
+EnvironmentFile=-/etc/default/cmusicd
+ExecStart=@DIR@/build/cmusicd $CMUSIC_OPTS
+
+# SIGTERM stops cmusicd cleanly (exit 0); restart only after a crash or an error exit
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+# /var/log/pi-robot is created and given to the service user
+LogsDirectory=pi-robot
+LogsDirectoryMode=0755
+
+# audio capture must not wait for other processes
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

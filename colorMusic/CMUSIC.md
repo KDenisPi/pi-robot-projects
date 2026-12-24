@@ -123,6 +123,39 @@ LED intervals, so quiet parts of the spectrum are visible too.
 - **Raspberry Pi** — needs the KMS driver (`dtoverlay=vc4-kms-v3d`, default on current
   Raspberry Pi OS); the user must be in the `video` and `render` groups.
 
+## Service (systemd)
+
+`install_service.sh` installs cmusicd as the systemd service `cmusicd`. Run it with `sudo`
+from the account that should run the daemon, after the build:
+
+```
+sudo ./install_service.sh            # install and enable: starts at the next boot
+sudo ./install_service.sh --start    # install, enable and start now
+sudo ./install_service.sh --uninstall
+./install_service.sh --dry-run       # print the unit and the options file only
+```
+
+- **Unit** — `/etc/systemd/system/cmusicd.service`, generated from `cmusicd.service.in`:
+  `User` = the user who called sudo, `WorkingDirectory` = this folder (so `./data/` is here),
+  `ExecStart` = `./build/cmusicd $CMUSIC_OPTS`.
+- **Options** — `/etc/default/cmusicd`, `CMUSIC_OPTS="..."`. Created once (`--screen` if the
+  binary has SDL2), never overwritten. After a change: `sudo systemctl restart cmusicd`.
+- **Groups** — `audio` (ALSA), `video` and `render` (screen), `gpio` and `spi` (WS2801) are
+  added as `SupplementaryGroups`, only those that exist on the machine. No root is needed:
+  the LED strip uses `/dev/gpiomem` and `/dev/spidev0.x`.
+- **Restart** — `Restart=on-failure` after 3 s; a clean stop (`systemctl stop`, SIGTERM) is
+  not restarted. After 5 failed starts in 2 minutes systemd gives up
+  (`systemctl reset-failed cmusicd` to try again). A missing UCA202 is not a failure: the
+  receiver keeps retrying.
+- **Log** — the daemon log stays in `/var/log/pi-robot/` (`LogsDirectory` creates the folder
+  and gives it to the service user); stdout/stderr go to the journal: `journalctl -u cmusicd -f`.
+- **Priority** — `Nice=-5`, so capture is not delayed by other processes.
+- **Manual runs** — while the service runs, a second ALSA instance stops at the
+  single-instance lock: `sudo systemctl stop cmusicd` first.
+- **Screen** — the service has no `DISPLAY`, so `--screen` goes full screen through KMSDRM.
+  KMSDRM needs the display to be free: boot to the console, not to the desktop
+  (`raspi-config` → System → Boot → Console).
+
 ## Architecture
 
 ```
@@ -192,6 +225,8 @@ LED intervals, so quiet parts of the spectrum are visible too.
 | `test/*.raw, *.wav` | Sine test signals (50 Hz – 19.9 kHz, 1 s) |
 | `gen_sign.sh` | Generates a sine test signal with `signalgen` |
 | `run_record.sh` | Live capture with `arecord` piped into `cmusicd` |
+| `cmusicd.service.in` | systemd unit template |
+| `install_service.sh` | Installs, enables or removes the `cmusicd` service |
 
 ### Key constants (`fft_processor.h`)
 
@@ -225,3 +260,12 @@ make -Cbuild
 
 The build is treated as real hardware (`REAL_HARDWARE=1`, WS2801 output) when the
 user is `pi` or `-DREAL_HARDWARE=1` is given; otherwise the HTML consumers are used.
+
+## Planned
+
+- **Screen: frequency range at full resolution** — show only a chosen frequency range
+  (for example 100 Hz – 2 kHz) with one bar per FFT coefficient, i.e. the maximum
+  precision of 25 Hz per bar. The range sets the bar count: 25 Hz per bar gives
+  128 bars for 3.2 kHz; at 1024 px the narrowest readable bar (about 4 px) limits the
+  range to about 6 kHz. Planned as an option such as `--screen_range 100-2000`; the Hz
+  labels follow the range.
