@@ -39,6 +39,7 @@ had uncommitted changes.
   with keys 1–6, Left/Right, Tab; `--screen_range` selects the one shown at start.
   `bass` and `voice` use a 160 ms FFT (6.25 Hz per bar). The interval name, range and step
   are shown at the top left.
+  Digit keys work by physical key position (any layout, key pad with or without Num Lock).
 
 **Changed**
 - Screen: its own FFT with a Hann window instead of the main FFT levels; a loud bass tone

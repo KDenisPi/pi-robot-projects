@@ -136,6 +136,8 @@ fine for the LEDs, but on the bars it shows as a raised floor.)
   The name, range and step are shown at the top left.
 - **Switching** — keys `1`–`6` select an interval, `Right` / `Tab` the next one,
   `Left` / `Shift+Tab` the previous one. `--screen_range` selects the one shown at start.
+  Digits are taken by the physical key, so they work with any keyboard layout, and on the
+  key pad with Num Lock on or off. Other keys are logged (`range_key Key not used: ...`).
 - **Bars (`full`)** — 128 bars from 25 Hz to 20 kHz at the FFT resolution of 25 Hz. The axis is split
   into sections, each with its own number of bars (`_sections` in `consumer_screen.h`):
 

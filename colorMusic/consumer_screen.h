@@ -501,7 +501,7 @@ private:
                 if(key == SDLK_ESCAPE || key == SDLK_q)
                     quit = true;
                 else
-                    range_key(key, (e.key.keysym.mod & KMOD_SHIFT) != 0);
+                    range_key(e.key.keysym, (e.key.keysym.mod & KMOD_SHIFT) != 0);
             }
 
             if(quit && !_quit_sent){
@@ -512,16 +512,30 @@ private:
         }
     }
 
-    void range_key(const SDL_Keycode key, const bool shift){
+    /**
+     * @brief Digits are taken by the physical key (scancode): the key code depends on the keyboard
+     * layout (on the console SDL uses the console keymap), the scancode does not.
+     * The key pad digits work with Num Lock on and off.
+     */
+    void range_key(const SDL_Keysym& keysym, const bool shift){
+        const SDL_Keycode key = keysym.sym;
+        const SDL_Scancode sc = keysym.scancode;
         int idx = -1;
-        if(key >= SDLK_1 && key <= SDLK_9)
+        if(sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9)
+            idx = sc - SDL_SCANCODE_1;
+        else if(sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_9)
+            idx = sc - SDL_SCANCODE_KP_1;
+        else if(key >= SDLK_1 && key <= SDLK_9)
             idx = key - SDLK_1;
-        else if(key >= SDLK_KP_1 && key <= SDLK_KP_9)
-            idx = key - SDLK_KP_1;
-        else if(key == SDLK_RIGHT || (key == SDLK_TAB && !shift))
+        else if(key == SDLK_RIGHT || sc == SDL_SCANCODE_RIGHT || (key == SDLK_TAB && !shift))
             idx = (_range + 1) % screen_ranges_count;
-        else if(key == SDLK_LEFT || (key == SDLK_TAB && shift))
+        else if(key == SDLK_LEFT || sc == SDL_SCANCODE_LEFT || (key == SDLK_TAB && shift))
             idx = (_range + screen_ranges_count - 1) % screen_ranges_count;
+        else{
+            //not a control key: log it, helps when a keyboard or layout sends something unexpected
+            logger::log(logger::LLOG::INFO, "screen", std::string(__func__) + " Key not used: code " + std::to_string(key) +
+                " scancode " + std::to_string(sc) + " (" + SDL_GetScancodeName(sc) + ")");
+        }
 
         if(idx >= 0 && idx < screen_ranges_count && idx != _range){
             set_range(idx);
