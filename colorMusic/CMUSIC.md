@@ -324,3 +324,9 @@ user is `pi` or `-DREAL_HARDWARE=1` is given; otherwise the HTML consumers are u
   delivers touches as events next to the keyboard, so cmusicd can be controlled without a
   keyboard or SSH. Ideas: a swipe switches the interval, a long press stops cmusicd, a tap
   switches the bar color mode. The service already has the `input` group needed for the touch device.
+- **Hardware buttons** — the main control in real use (keys reach the screen only from a
+  keyboard on the Pi, not from an SSH terminal). A few push buttons on free GPIO pins, read
+  with the pi-robot GPIO library already used for the LED strip (the service has the `gpio`
+  group). Ideas: a short press switches to the next interval, a long press stops cmusicd;
+  more buttons for the previous interval or the bar color mode. To decide: pins (not 18/19
+  used by WS2801 SPI), pull-ups and debouncing.
