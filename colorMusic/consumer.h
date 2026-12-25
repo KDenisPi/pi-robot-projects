@@ -39,7 +39,7 @@ public:
      * @return const std::string
      */
     const std::string to_string() const{
-        const std::string result = std::string("SLoops: ") + std::to_string(skip_loops) + " PIfx: " + std::to_string(pal_index) + " Shift: "+ std::to_string(sft_items) + " Dir: " + rdir + " Screen skip: " + std::to_string(scr_skip);
+        const std::string result = std::string("SLoops: ") + std::to_string(skip_loops) + " PIfx: " + std::to_string(pal_index) + " Shift: "+ std::to_string(sft_items) + " Dir: " + rdir + " Screen skip: " + std::to_string(scr_skip) + " range: " + std::to_string(scr_range);
         return result;
     }
 
@@ -57,6 +57,7 @@ public:
         this->rdir = oth.rdir;
         this->scr_skip = oth.scr_skip;
         this->scr_color = oth.scr_color;
+        this->scr_range = oth.scr_range;
         return *this;
     }
 
@@ -110,6 +111,17 @@ public:
         scr_color = color;
     }
 
+    /**
+     * @brief Index of the screen interval shown at start (screen_ranges.h)
+     */
+    const int screen_range() const {
+        return scr_range;
+    }
+
+    void set_screen_range(const int range){
+        scr_range = range;
+    }
+
     static constexpr int32_t screen_palette = -1;
     static constexpr int32_t screen_default_color = 0x38C8EE;
 
@@ -129,6 +141,7 @@ private:
     std::string rdir = "./data/";
     int scr_skip = 0;       //skip number of input loops for the screen output
     int32_t scr_color = screen_default_color;   //screen bar color, screen_palette - by frequency
+    int scr_range = 0;      //screen interval shown at start, index in screen_ranges
 };
 
 
@@ -204,6 +217,13 @@ public:
             _loop_counter = 0;
 
         return skip;
+    }
+
+    /**
+     * @brief Raw samples of every chunk (sender thread), before process(). Called for every chunk,
+     * also when process() skips it. Only consumers with their own analysis need it (screen).
+     */
+    virtual void samples(const double* data, const int size){
     }
 
     /**

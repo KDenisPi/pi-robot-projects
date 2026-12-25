@@ -37,7 +37,8 @@ HTML tables, so the output can be inspected in a browser.
 ```
 cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw]
         [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]]
-        [--screen] [--screen_skip n] [--screen_color RRGGBB|palette] [--version]
+        [--screen] [--screen_skip n] [--screen_color RRGGBB|palette]
+        [--screen_range full|bass|voice|speech|middle|high] [--version]
         [--palidx n] [--shift n] [--help]
 ```
 
@@ -53,6 +54,7 @@ cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw
 | `--screen` | — | off | Spectrum bars on the screen (SDL2) |
 | `--screen_skip` | 0–6 | 0 | Frames skipped between two screen updates (independent of `--loop_skip`) |
 | `--screen_color` | `RRGGBB` or `palette` | `38C8EE` | Bar color (`#` or `0x` prefix allowed); `palette` — color by frequency (HTML palette) |
+| `--screen_range` | name or 1–6 | `full` | Frequency interval shown at start; keys switch it on the fly (see *Screen output*) |
 | `--version` | — | — | Print the version and the git commit of the build, then exit |
 | `--html` | — | off | Also write HTML output on real hardware (always on for PC builds) |
 | `--palidx` | 0–1 | 0 | LED palette: 0 — full color, 1 — pure R/G/B |
@@ -108,11 +110,33 @@ be writable.
 
 ## Screen output
 
-`--screen` draws the spectrum with SDL2. It does not use the LED data: `FftProc` also keeps
-the level of every FFT coefficient (25 Hz each) in dBFS, without the 0 dB threshold of the
-LED intervals, so quiet parts of the spectrum are visible too.
+`--screen` draws the spectrum with SDL2. It does not use the LED data: the screen gets the
+raw samples (`Consumer::samples()`) and runs its own FFT with a Hann window, in dBFS,
+without the 0 dB threshold of the LED intervals, so quiet parts of the spectrum are visible
+too. (The main FFT has no window: a loud bass tone leaks over the whole spectrum. That is
+fine for the LEDs, but on the bars it shows as a raised floor.)
 
-- **Bars** — 128 bars from 25 Hz to 20 kHz at the FFT resolution of 25 Hz. The axis is split
+- **Intervals** — the screen shows one frequency interval (`screen_ranges.h`):
+
+  | Key | Name | Range | FFT | Step per bar | Bars |
+  |---|---|---|---|---|---|
+  | 1 | `full` | 25 Hz – 20 kHz | 40 ms | 25 Hz and wider (log axis, see below) | 128 |
+  | 2 | `bass` | 20 – 250 Hz | 160 ms | 6.25 Hz | 37 |
+  | 3 | `voice` | 50 – 350 Hz | 160 ms | 6.25 Hz | 49 |
+  | 4 | `speech` | 300 – 3400 Hz | 40 ms | 25 Hz | 125 |
+  | 5 | `middle` | 250 Hz – 4 kHz | 40 ms | 25 Hz | 151 |
+  | 6 | `high` | 4 – 20 kHz | 40 ms | 75 Hz | 214 |
+
+  `voice` is the speaking pitch: men about 85–180 Hz, women 165–255 Hz, children up to
+  330 Hz. `speech` is the telephone band (vowels and consonants).
+  Narrow intervals need a finer step than 25 Hz, otherwise they get only 9–12 bars: they use
+  an FFT over the last 4 chunks (160 ms, 7056 samples, 6.25 Hz). It still updates every
+  40 ms, but reacts a little slower. All intervals but `full` have a linear axis with one FFT
+  coefficient per bar, merged only above 256 bars (`high`: 3 coefficients per bar).
+  The name, range and step are shown at the top left.
+- **Switching** — keys `1`–`6` select an interval, `Right` / `Tab` the next one,
+  `Left` / `Shift+Tab` the previous one. `--screen_range` selects the one shown at start.
+- **Bars (`full`)** — 128 bars from 25 Hz to 20 kHz at the FFT resolution of 25 Hz. The axis is split
   into sections, each with its own number of bars (`_sections` in `consumer_screen.h`):
 
   | Section | Bars | Bar width |
@@ -123,14 +147,15 @@ LED intervals, so quiet parts of the spectrum are visible too.
   | 8 – 20 kHz | 27 | 275–675 Hz |
 
   Inside a section the bars are logarithmic, never narrower than one coefficient.
-  The exact ranges are logged at start (`build_bars ... Hz:`). A bar shows its loudest
+  The exact ranges are logged (`set_range ... Hz:`). A bar shows its loudest
   coefficient. The DC coefficient (0 Hz) is not shown. Bar positions are fractional, so the
   bars fill the width; a label that would touch its neighbour is left out (50 Hz).
 - **Scale** — the full height is 60 dB. Its top follows loud parts at once and drops
   3 dB/s, never below −40 dBFS, so silence stays low.
 - **Motion** — bars rise at once and fall at 1.5 heights/s; peak caps hold for 0.4 s.
   `--screen_skip n` updates the screen only every n+1 frames (25 fps at 0).
-- **Axis** — grid lines and labels at 50, 100, 200, 500 Hz, 1, 2, 5, 10, 20 kHz.
+- **Axis** — `full`: grid lines and labels at 50, 100, 200, 500 Hz, 1, 2, 5, 10, 20 kHz;
+  other intervals: a round step with at most 8 marks (for example every 50 Hz for `voice`).
 - **Window** — with `DISPLAY` or `WAYLAND_DISPLAY` set: a 1024x600 resizable window;
   otherwise full screen (KMSDRM), drawn at 1024x600 and scaled to the screen mode.
   Closing the window, Esc or Q stop the daemon like Ctrl‑C.
@@ -178,6 +203,7 @@ sudo ./install_service.sh --uninstall
 | Keyboard on the Pi | Esc or Q: stops cmusicd. A service stopped this way stays stopped (clean exit, no restart) until `sudo systemctl start cmusicd` or the next boot |
 | SSH | `sudo systemctl stop`, `start`, `restart cmusicd`; `systemctl status cmusicd`; `journalctl -u cmusicd -f` |
 | Command line run | Ctrl‑C, or Esc / Q on the screen |
+| Screen interval | Keys 1–6, Left / Right, Tab (see *Screen output*) |
 | Desktop window | Close the window, Esc or Q |
 
 ## Architecture
@@ -239,7 +265,8 @@ sudo ./install_service.sh --uninstall
 | `fft_processor.h` | `FftProc` — FFTW wrapper and stream constants (rate, chunk size, intervals) |
 | `consumer.h` | `ConsumerSettings` and `Consumer` base class: frame skipping, data reduction, color mapping, shift |
 | `consumer_ws2801.h` | `CmrWS2801` — WS2801 LED strip output over SPI (GPIO 18/19 as CE1/CE0) |
-| `consumer_screen.h` | `CmrScreen` — spectrum bars on the screen (SDL2) |
+| `consumer_screen.h` | `CmrScreen` — spectrum bars on the screen (SDL2), own FFT, interval switching |
+| `screen_ranges.h` | Screen frequency intervals (name, range, FFT length) |
 | `consumer_html.h` | `CmrHtml` — HTML table output for debugging |
 | `colors.h` | Frequency bands and color palettes (HTML, LED, LED R/G/B only) |
 | `colormusic_hw.h` | GPIO provider type alias |
@@ -289,13 +316,9 @@ user is `pi` or `-DREAL_HARDWARE=1` is given; otherwise the HTML consumers are u
 
 ## Planned
 
-- **Screen: frequency range at full resolution** — show only a chosen frequency range
-  (for example 100 Hz – 2 kHz) with one bar per FFT coefficient, i.e. the maximum
-  precision of 25 Hz per bar. The range sets the bar count: 25 Hz per bar gives
-  128 bars for 3.2 kHz; at 1024 px the narrowest readable bar (about 4 px) limits the
-  range to about 6 kHz. Planned as an option such as `--screen_range 100-2000`; the Hz
-  labels follow the range.
+- **Screen: own intervals** — intervals given on the command line, for example
+  `--screen_ranges "guitar:80-1200,..."`, next to the built-in ones.
 - **Screen: touch control** — many 1024x600 HDMI panels have a USB touch panel; SDL
   delivers touches as events next to the keyboard, so cmusicd can be controlled without a
-  keyboard or SSH. Ideas: a long press stops cmusicd, a tap switches the bar color mode or
-  the frequency range. The service already has the `input` group needed for the touch device.
+  keyboard or SSH. Ideas: a swipe switches the interval, a long press stops cmusicd, a tap
+  switches the bar color mode. The service already has the `input` group needed for the touch device.

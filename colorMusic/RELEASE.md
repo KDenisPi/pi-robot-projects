@@ -34,6 +34,16 @@ had uncommitted changes.
 
 ### Unreleased
 
+**Added**
+- Screen intervals: `full`, `bass`, `voice`, `speech`, `middle`, `high`, switched on the fly
+  with keys 1–6, Left/Right, Tab; `--screen_range` selects the one shown at start.
+  `bass` and `voice` use a 160 ms FFT (6.25 Hz per bar). The interval name, range and step
+  are shown at the top left.
+
+**Changed**
+- Screen: its own FFT with a Hann window instead of the main FFT levels; a loud bass tone
+  no longer raises the whole spectrum.
+
 **Fixed**
 - Build: the pi-robot libraries are taken from the pi-robot build folder first, then from
   the installed package (before, `/usr/lib` always won, so a new pi-robot build that was

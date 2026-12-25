@@ -23,6 +23,7 @@
 #include <cstring>
 #include <csignal>
 #include <atomic>
+#include <mutex>
 #include <unistd.h>
 
 #include <SDL.h>
@@ -31,15 +32,20 @@
 #include "consumer.h"
 #include "colors.h"
 #include "fft_processor.h"
+#include "screen_ranges.h"
 
 namespace cmusic {
 
 /**
  * @brief Screen consumer
  *
- * Input: levels of all FFT coefficients (25 Hz each, dBFS), not the LED data.
- * Output: bars on a logarithmic frequency axis 0 - 20 kHz; a bar shows the strongest
- * coefficient in its range. The low end has one coefficient (25 Hz) per bar, so it is linear.
+ * Input: the raw samples (samples()); the screen has its own FFT with a Hann window, the LED data is not used.
+ * (The main FFT has no window: a loud low tone leaks over the whole spectrum, fine for LEDs, not for bars.)
+ * Output: bars for one frequency interval (screen_ranges.h), switched on the fly by keys.
+ * "full": a logarithmic axis 0 - 20 kHz in sections; the low end has one coefficient (25 Hz) per bar.
+ * Other intervals: a linear axis, one coefficient per bar (merged only if there are more than _max_bars).
+ * The FFT length is 1 chunk (25 Hz per coefficient), narrow intervals use several chunks for a finer step.
+ * A bar shows the strongest coefficient in its range.
  * The vertical scale is _range_db dB below an automatic top level.
  * Bars fall smoothly, peak caps hold for a moment.
  *
@@ -53,12 +59,40 @@ public:
         logger::log(logger::LLOG::INFO, "screen", std::string(__func__) + " Skip: " + std::to_string(params.screen_skip()) +
             " Color: " + (params.screen_color() == ConsumerSettings::screen_palette ? std::string("palette") : hex(params.screen_color())));
 
-        _levels.assign(FftProc::levels_count(), -200.0f);
-        build_bars();
+        //sample history for the longer FFTs; the plans are made here, before the sender thread runs
+        //(the FFTW planner is not thread safe, fftw_execute is)
+        int max_window = 1;
+        for(const ScreenRange& r : screen_ranges)
+            max_window = std::max(max_window, r.window);
+        _hist.assign(max_window*FftProc::chunk_size(), 0.0);
+
+        for(const ScreenRange& r : screen_ranges){
+            if(!find_wfft(r.window))
+                add_wfft(r.window);
+        }
+
+        set_range((params.screen_range() >= 0 && params.screen_range() < screen_ranges_count) ? params.screen_range() : 0);
     }
 
     virtual ~CmrScreen() {
         logger::log(logger::LLOG::INFO, "screen", std::string(__func__));
+        for(WinFft& w : _wffts){
+            fftw_destroy_plan(w.plan);
+            fftw_free(w.in);
+            fftw_free(w.out);
+        }
+    }
+
+    /**
+     * @brief Sender side, every chunk: keep the last samples for the screen FFT
+     */
+    virtual void samples(const double* data, const int size) override {
+        std::lock_guard<std::mutex> lk(_hist_m);
+        const int hsize = static_cast<int>(_hist.size());
+        for(int i=0; i<size; i++){
+            _hist[_hist_pos] = data[i];
+            _hist_pos = (_hist_pos + 1) % hsize;
+        }
     }
 
     virtual bool start() override {
@@ -82,7 +116,7 @@ public:
     }
 
     /**
-     * @brief Sender side: take the FFT levels (the LED data is not used)
+     * @brief Sender side: start a frame (the samples came with samples(), the LED data is not used)
      */
     virtual bool process(const OutData& data, const int d_size, const double pwr_avg, const Levels& levels) override {
         if(is_has_job()) //the previous frame is still drawn
@@ -94,7 +128,6 @@ public:
         if(is_skip_loop())
             return true;
 
-        _levels.assign(levels.begin(), levels.end());
         {
             //set the flag under the lock so the worker cannot miss the notification
             std::lock_guard<std::mutex> lk(cv_m);
@@ -152,12 +185,15 @@ public:
             dt = 0.0;
         _last_frame = now;
 
+        compute_wfft(*_wfft);
+        const Levels* levels = &_wlevels;
+
         double frame_max = -200.0;
         for(Bar& bar : _bars){
             float val = -200.0f;
             for(int i=bar.first; i<bar.last; i++){
-                if(_levels[i] > val)
-                    val = _levels[i];
+                if((*levels)[i] > val)
+                    val = (*levels)[i];
             }
             bar.value = val;
             if(val > frame_max)
@@ -199,21 +235,129 @@ private:
         double peak_hold = 0.0;
     };
 
-    static double coef_hz() {
-        return FftProc::freq_per_coefficient();     //25 Hz
+    /**
+     * @brief The screen's own FFT over the last `window` chunks
+     */
+    struct WinFft {
+        int window = 0;     //chunks
+        int n = 0;          //samples
+        double* in = nullptr;
+        fftw_complex* out = nullptr;
+        fftw_plan plan = nullptr;
+        std::vector<double> hann;
+        double full_scale_db = 0.0;   //level of a full scale sine
+    };
+
+    void add_wfft(const int window){
+        WinFft w;
+        w.window = window;
+        w.n = window*FftProc::chunk_size();
+        w.in = static_cast<double*>(fftw_malloc(sizeof(double)*w.n));
+        w.out = static_cast<fftw_complex*>(fftw_malloc(sizeof(fftw_complex)*(w.n/2 + 1)));
+        w.plan = fftw_plan_dft_r2c_1d(w.n, w.in, w.out, FFTW_ESTIMATE);
+
+        double sum = 0.0;
+        w.hann.resize(w.n);
+        for(int i=0; i<w.n; i++){
+            w.hann[i] = 0.5 - 0.5*std::cos(2*M_PI*i/w.n);
+            sum += w.hann[i];
+        }
+        //a sine of amplitude A gives |X| = A*sum(window)/2
+        w.full_scale_db = 20*std::log10(sum/2);
+
+        _wffts.push_back(w);
+        logger::log(logger::LLOG::INFO, "screen", std::string(__func__) + " FFT: " + std::to_string(w.n) + " samples (" +
+            std::to_string(window*FftProc::chunk_interval()) + " ms)");
+    }
+
+    const WinFft* find_wfft(const int window) const {
+        for(const WinFft& w : _wffts){
+            if(w.window == window)
+                return &w;
+        }
+        return nullptr;
+    }
+
+    void compute_wfft(const WinFft& w){
+        {
+            //the last w.n samples, oldest first
+            std::lock_guard<std::mutex> lk(_hist_m);
+            const int hsize = static_cast<int>(_hist.size());
+            const int start = (_hist_pos - w.n + hsize) % hsize;
+            for(int i=0; i<w.n; i++)
+                w.in[i] = _hist[(start + i) % hsize]*w.hann[i];
+        }
+
+        fftw_execute(w.plan);
+
+        _wlevels.resize(w.n/2);
+        for(int j=0; j<w.n/2; j++){
+            const double pw = w.out[j][0]*w.out[j][0] + w.out[j][1]*w.out[j][1];
+            _wlevels[j] = (pw > 0 ? static_cast<float>(10*std::log10(pw) - w.full_scale_db) : -200.0f);
+        }
     }
 
     /**
-     * @brief Bar ranges: the axis is split into sections (_sections), each with its own
+     * @brief Show the interval screen_ranges[idx] (worker thread, or the constructor)
+     */
+    void set_range(const int idx){
+        _range = idx;
+        const ScreenRange& r = screen_ranges[idx];
+        _wfft = find_wfft(r.window);
+        _coef_hz = static_cast<double>(FftProc::freq_per_coefficient())/r.window;
+        _max_coef = _wfft->n/2 - 1;
+
+        _bars.clear();
+        if(r.full)
+            build_bars();
+        else
+            build_linear_bars(r.from_hz, r.to_hz);
+
+        //the scale follows the new interval at once
+        _top = _min_top_db;
+        _title = title();
+
+        //bar ranges only if they are not one coefficient each
+        std::string ranges;
+        if(_per_bar != 1){
+            ranges = " Hz:";
+            for(const Bar& bar : _bars)
+                ranges += " " + hz_str((bar.first)*_coef_hz) + "-" + hz_str((bar.last-1)*_coef_hz);
+        }
+        logger::log(logger::LLOG::INFO, "screen", std::string(__func__) + " " + _title + " Bars: " + std::to_string(_bars.size()) + ranges);
+    }
+
+    /**
+     * @brief Linear bars for from_hz..to_hz: one coefficient per bar, merged if there are more than _max_bars
+     */
+    void build_linear_bars(const int from_hz, const int to_hz){
+        const int first = std::max(1, static_cast<int>(std::ceil(from_hz/_coef_hz)));
+        const int last = std::min(_max_coef, static_cast<int>(std::floor(to_hz/_coef_hz)));
+        if(last < first)
+            return;
+
+        _per_bar = (last - first + _max_bars) / _max_bars;   //ceil((last-first+1)/_max_bars)
+        for(int b=first; b<=last; b+=_per_bar){
+            Bar bar;
+            bar.first = b;
+            bar.last = std::min(b + _per_bar, last + 1);
+            bar.color = bar_color(bar);
+            _bars.push_back(bar);
+        }
+    }
+
+    /**
+     * @brief Bar ranges for "full": the axis is split into sections (_sections), each with its own
      * number of bars, logarithmic inside the section and at least one coefficient per bar.
      * The coefficient 0 (DC) is not shown.
      */
     void build_bars(){
-        const int max_coef = FftProc::levels_count()-1;
+        const int max_coef = _max_coef;
         int from = 0;   //last coefficient of the previous section
+        _per_bar = 0;   //differs from bar to bar
 
         for(const Section& sec : _sections){
-            const int to = std::min(max_coef, static_cast<int>(std::lround(sec.to_hz/coef_hz())));
+            const int to = std::min(max_coef, static_cast<int>(std::lround(sec.to_hz/_coef_hz)));
             if(to <= from)
                 continue;
 
@@ -228,11 +372,27 @@ private:
             _bars.insert(_bars.end(), bars.begin(), bars.end());
             from = to;
         }
+    }
 
-        std::string ranges;
-        for(const Bar& bar : _bars)
-            ranges += " " + std::to_string(static_cast<int>(bar.first*coef_hz())) + "-" + std::to_string(static_cast<int>((bar.last-1)*coef_hz()));
-        logger::log(logger::LLOG::INFO, "screen", std::string(__func__) + " Bars: " + std::to_string(_bars.size()) + " Hz:" + ranges);
+    /**
+     * @brief "VOICE 50-350 Hz  6.25 Hz/BAR"
+     */
+    std::string title() const {
+        const ScreenRange& r = screen_ranges[_range];
+        std::string name(r.name);
+        for(char& c : name)
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+
+        std::string text = name + "  " + std::to_string(r.from_hz) + "-" + std::to_string(r.to_hz) + " Hz";
+        if(_per_bar > 0)
+            text += "  " + hz_str(_per_bar*_coef_hz) + " Hz/BAR";
+        return text;
+    }
+
+    static std::string hz_str(const double hz){
+        char buff[32];
+        std::snprintf(buff, sizeof(buff), "%g", hz);
+        return buff;
     }
 
     /**
@@ -266,7 +426,7 @@ private:
         if(cs.screen_color() != ConsumerSettings::screen_palette)
             return static_cast<uint32_t>(cs.screen_color());
 
-        const int center = static_cast<int>((bar.first + bar.last - 1)*coef_hz()/2);
+        const int center = static_cast<int>((bar.first + bar.last - 1)*_coef_hz/2);
         return ldata::colors_blocks_html[get_interval_by_freq(center)*ldata::pal_colors_per_block + 1];
     }
 
@@ -329,20 +489,44 @@ private:
     }
 
     /**
-     * @brief Closing the window, Esc or Q stop the daemon (as Ctrl-C)
+     * @brief Closing the window, Esc or Q stop the daemon (as Ctrl-C).
+     * Keys 1..N select an interval, Right/Tab - the next one, Left/Shift+Tab - the previous one.
      */
     void handle_events(){
         SDL_Event e;
         while(SDL_PollEvent(&e)){
             bool quit = (e.type == SDL_QUIT);
-            if(e.type == SDL_KEYDOWN && (e.key.keysym.sym == SDLK_ESCAPE || e.key.keysym.sym == SDLK_q))
-                quit = true;
+            if(e.type == SDL_KEYDOWN){
+                const SDL_Keycode key = e.key.keysym.sym;
+                if(key == SDLK_ESCAPE || key == SDLK_q)
+                    quit = true;
+                else
+                    range_key(key, (e.key.keysym.mod & KMOD_SHIFT) != 0);
+            }
 
             if(quit && !_quit_sent){
                 logger::log(logger::LLOG::INFO, "screen", std::string(__func__) + " Quit requested from the screen");
                 _quit_sent = true;
                 kill(getpid(), SIGINT);
             }
+        }
+    }
+
+    void range_key(const SDL_Keycode key, const bool shift){
+        int idx = -1;
+        if(key >= SDLK_1 && key <= SDLK_9)
+            idx = key - SDLK_1;
+        else if(key >= SDLK_KP_1 && key <= SDLK_KP_9)
+            idx = key - SDLK_KP_1;
+        else if(key == SDLK_RIGHT || (key == SDLK_TAB && !shift))
+            idx = (_range + 1) % screen_ranges_count;
+        else if(key == SDLK_LEFT || (key == SDLK_TAB && shift))
+            idx = (_range + screen_ranges_count - 1) % screen_ranges_count;
+
+        if(idx >= 0 && idx < screen_ranges_count && idx != _range){
+            set_range(idx);
+            _last_frame = std::chrono::steady_clock::now();
+            draw();
         }
     }
 
@@ -356,12 +540,13 @@ private:
     double slot() const { return static_cast<double>(_width - 2*_margin) / _bars.size(); }   //fractional: bars fill the width
     int bar_x(const double i) const { return _margin + static_cast<int>(std::lround(i*slot())); }
     int bottom() const { return _height - _axis_height; }
+    int area_top() const { return _title_height; }      //bars start below the title
 
     /**
      * @brief X position of a frequency on the axis (follows the bar ranges)
      */
     int x_of_freq(const double hz) const {
-        const double coef = hz/coef_hz();
+        const double coef = hz/_coef_hz;
         for(size_t i=0; i<_bars.size(); i++){
             const Bar& bar = _bars[i];
             if(coef < bar.last - 0.5 || i == _bars.size()-1){
@@ -376,9 +561,12 @@ private:
         set_color(_renderer, _background);
         SDL_RenderClear(_renderer);
 
+        set_color(_renderer, _label_color);
+        draw_text(_margin, 3, _title.c_str());
+
         if(!_bars.empty()){
             const int n = static_cast<int>(_bars.size());
-            const int area_h = bottom() - _margin;
+            const int area_h = bottom() - area_top() - _peak_size;
             const int gap = (slot() >= 6.0 ? 2 : 1);
 
             draw_axis();
@@ -415,22 +603,19 @@ private:
         SDL_Rect base = {bar_x(0), bottom() + 2, bar_x(_bars.size()) - bar_x(0), 2};
         SDL_RenderFillRect(_renderer, &base);
 
-        static const std::pair<int, const char*> marks[] = {
-            {50, "50"}, {100, "100"}, {200, "200"}, {500, "500"},
-            {1000, "1k"}, {2000, "2k"}, {5000, "5k"}, {10000, "10k"}, {20000, "20k"}
-        };
+        const std::vector<int> marks = axis_marks();
 
         //labels are placed from the right; a label that would touch an already placed one is left out
         set_color(_renderer, _label_color);
         draw_text(2, bottom() + 12, "Hz");
         int free_right = _width + _label_space;
 
-        for(auto it = std::rbegin(marks); it != std::rend(marks); ++it){
-            const auto& mark = *it;
-            const int x = x_of_freq(mark.first);
+        for(auto it = marks.rbegin(); it != marks.rend(); ++it){
+            const int x = x_of_freq(*it);
+            const std::string label = mark_label(*it);
 
             set_color(_renderer, _grid_color);
-            SDL_Rect grid = {x, _margin, 1, bottom() - _margin};
+            SDL_Rect grid = {x, area_top(), 1, bottom() - area_top()};
             SDL_RenderFillRect(_renderer, &grid);
 
             set_color(_renderer, _axis_color);
@@ -438,32 +623,72 @@ private:
             SDL_RenderFillRect(_renderer, &tick);
 
             //centered under the tick, kept inside the screen
-            const int tw = text_width(mark.second);
+            const int tw = text_width(label.c_str());
             const int tx = std::min(_width - 2 - tw, std::max(2, x - tw/2));
             if(tx + tw + _label_space <= free_right && tx >= 2 + text_width("Hz") + _label_space){
                 set_color(_renderer, _label_color);
-                draw_text(tx, bottom() + 12, mark.second);
+                draw_text(tx, bottom() + 12, label.c_str());
                 free_right = tx;
             }
         }
     }
 
+    /**
+     * @brief Axis marks (Hz): fixed log marks for "full", a round linear step otherwise
+     */
+    std::vector<int> axis_marks() const {
+        const ScreenRange& r = screen_ranges[_range];
+        if(r.full)
+            return {50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000};
+
+        static const int steps[] = {10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000};
+        int step = steps[std::size(steps)-1];
+        for(const int s : steps){
+            if((r.to_hz - r.from_hz)/s <= _max_marks){
+                step = s;
+                break;
+            }
+        }
+
+        std::vector<int> marks;
+        for(int hz = ((r.from_hz + step - 1)/step)*step; hz <= r.to_hz; hz += step)
+            marks.push_back(hz);
+        return marks;
+    }
+
+    static std::string mark_label(const int hz){
+        return (hz >= 1000 && hz%1000 == 0 ? std::to_string(hz/1000) + "k" : std::to_string(hz));
+    }
+
     /*
-     * Tiny 3x5 bitmap font for the axis labels (digits, k, H, z)
+     * Tiny 3x5 bitmap font: digits, A-Z, k, z, '-', '.', '/' (bits: 4 - left, 1 - right column)
      */
     static const uint8_t* glyph(const char c){
         static const uint8_t digits[10][5] = {
             {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7}, {5,5,7,1,1},
             {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1}, {7,5,7,5,7}, {7,5,7,1,7}
         };
+        static const uint8_t letters[26][5] = {
+            {2,5,7,5,5}, {6,5,6,5,6}, {3,4,4,4,3}, {6,5,5,5,6}, {7,4,6,4,7}, //A-E
+            {7,4,6,4,4}, {3,4,5,5,3}, {5,5,7,5,5}, {7,2,2,2,7}, {1,1,1,5,2}, //F-J
+            {5,5,6,5,5}, {4,4,4,4,7}, {5,7,7,5,5}, {6,5,5,5,5}, {2,5,5,5,2}, //K-O
+            {6,5,6,4,4}, {2,5,5,6,3}, {6,5,6,5,5}, {3,4,2,1,6}, {7,2,2,2,2}, //P-T
+            {5,5,5,5,7}, {5,5,5,5,2}, {5,5,7,7,5}, {5,5,2,5,5}, {5,5,2,2,2}, //U-Y
+            {7,1,2,4,7}                                                      //Z
+        };
         static const uint8_t k[5] = {4,5,6,5,5};
-        static const uint8_t H[5] = {5,5,7,5,5};
         static const uint8_t z[5] = {0,7,1,2,7};
+        static const uint8_t minus[5] = {0,0,7,0,0};
+        static const uint8_t dot[5] = {0,0,0,0,2};
+        static const uint8_t slash[5] = {1,1,2,4,4};
 
         if(c >= '0' && c <= '9') return digits[c - '0'];
+        if(c >= 'A' && c <= 'Z') return letters[c - 'A'];
         if(c == 'k') return k;
-        if(c == 'H') return H;
         if(c == 'z') return z;
+        if(c == '-') return minus;
+        if(c == '.') return dot;
+        if(c == '/') return slash;
         return nullptr;
     }
 
@@ -502,7 +727,20 @@ private:
     std::atomic_bool _failed{false};   //read by the sender thread (is_ready)
     bool _quit_sent = false;
 
-    Levels _levels;     //copy of the FFT levels, owned by the worker while busy
+    Levels _wlevels;    //levels of the screen's own FFT (worker)
+    std::vector<WinFft> _wffts;
+    const WinFft* _wfft = nullptr;  //FFT of the current interval
+
+    std::vector<double> _hist;      //last samples, ring buffer
+    int _hist_pos = 0;              //next write position
+    std::mutex _hist_m;
+
+    int _range = 0;                 //index in screen_ranges
+    double _coef_hz = FftProc::freq_per_coefficient();  //Hz per coefficient of the current FFT
+    int _max_coef = FftProc::levels_count() - 1;
+    int _per_bar = 1;               //coefficients per bar (linear axis), 0 - variable (full)
+    std::string _title;
+
     std::vector<Bar> _bars;
     double _top = -40.0;
     std::chrono::steady_clock::time_point _last_frame;
@@ -511,9 +749,12 @@ private:
     static constexpr int _height = 600;
     static constexpr int _margin = 16;
     static constexpr int _axis_height = 36;     //base line, ticks and labels
+    static constexpr int _title_height = 18;    //interval name above the bars
     static constexpr int _peak_size = 4;
     static constexpr int _label_space = 6;      //minimal distance between two labels
     static constexpr int _font_scale = 2;       //3x5 font -> 6x10 pixels
+    static constexpr int _max_bars = 256;       //linear axis: about 4 pixels per bar
+    static constexpr int _max_marks = 8;        //linear axis: marks at most
     //axis sections: up to Hz, number of bars (128 bars in all)
     struct Section {
         double to_hz;

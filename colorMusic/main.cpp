@@ -19,6 +19,7 @@
 #include "logger.h"
 #include "colormusic.h"
 #include "single_instance.h"
+#include "screen_ranges.h"
 
 void sigHandlerCtrlc(int sign);
 int  get_int_value(const char* prm_val, const int val_min, const int val_max, const int val_def);
@@ -119,6 +120,7 @@ int main (int argc, char* argv[])
     bool screen = false;
     int screen_skip = 0;
     int32_t screen_color = cmusic::ConsumerSettings::screen_default_color;
+    int screen_range = 0;
     std::string record_name;
     for(int i=1; i<argc; i++){
         const std::string prm = std::string(argv[i]);
@@ -221,6 +223,17 @@ int main (int argc, char* argv[])
             }
         }
 
+        //screen interval shown at start: name or number (screen_ranges.h); keys switch it on the fly
+        if(prm == "--screen_range"){
+            if(i+1 < argc){
+                screen_range = cmusic::screen_range_index(argv[i+1]);
+                if(screen_range < 0){
+                    std::cerr << "Invalid --screen_range: " << argv[i+1] << " (expected " << cmusic::screen_range_names() << " or 1-" << cmusic::screen_ranges_count << ")" << std::endl;
+                    exit(EXIT_FAILURE);
+                }
+            }
+        }
+
         //include HTML output
         if(prm == "--html"){
             dbg_out = true;
@@ -228,7 +241,7 @@ int main (int argc, char* argv[])
 
         if(prm == "--help" || prm == "-h"){
             std::cout << "cmusicd " << cmusic::version_string() << std::endl;
-            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]] [--screen] [--screen_skip n] [--screen_color RRGGBB|palette] [--version] [--help] [--palidx n] [--shift n]" << std::endl;
+            std::cout << "cmusicd [--device alsa_device] [--channels 1|2] [--stdin] [--file input_file.raw] [--loop_skip n] [--html] [--data_dir path] [--record [file.raw]] [--screen] [--screen_skip n] [--screen_color RRGGBB|palette] [--screen_range " << cmusic::screen_range_names() << "] [--version] [--help] [--palidx n] [--shift n]" << std::endl;
             std::cout << "  Default input: ALSA device " << input.device << ", " << input.channels << " channels" << std::endl;
             exit(EXIT_SUCCESS);
         }
@@ -271,6 +284,7 @@ int main (int argc, char* argv[])
     cmusic::ConsumerSettings cs(loop_skip, palidx, itms_shift);
     cs.set_screen_skip(screen_skip);
     cs.set_screen_color(screen_color);
+    cs.set_screen_range(screen_range);
     cs.set_rdirect(data_dir);
 
     //create the output folder if needed

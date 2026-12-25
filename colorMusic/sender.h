@@ -133,6 +133,7 @@ public:
             p->fft_proc->process(rawdata, p->get_size(), p->data_out, p->d_size());
 
             for (VConsm::iterator it = p->consumers.begin() ; it != p->consumers.end(); ++it){
+                it->get()->samples(rawdata.get(), p->get_size());
                 it->get()->process(p->data_out , p->d_size(), p->fft_proc->power_correction(), p->fft_proc->levels());
             }
         }
